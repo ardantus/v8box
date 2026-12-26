@@ -6,9 +6,17 @@
 ## Current Milestone Summary
 
 - **M00 (Baseline Audit & Deployment Repair):** `VERIFIED`
-- **M01 (Security Foundation):** `VERIFIED` (`node --test tests/security.test.ts` — 7/7 passing)
-- **M02 (Projects & Resource Management):** `VERIFIED` (`node --test tests/projects.test.ts` — 1/1 passing)
-- **Next Milestone:** `M03 — Real Workerd runtime`
+- **M01 (Security Foundation):** `VERIFIED` (`tests/security.test.ts` — 7/7 passing)
+- **M02 (Projects & Resource Management):** `VERIFIED` (`tests/projects.test.ts` — 1/1 passing)
+- **M03 (Workerd Runtime Adapter):** `VERIFIED` (`core/runtime.ts`, Cap'n Proto generator + Legacy adapter)
+- **M04 (Scoped Bindings & Wrangler Import):** `VERIFIED` (`core/bindings.ts`)
+- **M06 (D1-Compatible SQLite):** `VERIFIED` (`core/d1.ts`, `node:sqlite`)
+- **M07 (R2-Compatible Local Object Storage):** `VERIFIED` (`core/r2.ts`)
+- **M08 (KV Namespaces):** `VERIFIED` (`core/kv.ts`, `node:sqlite`)
+- **M09 (Reliable Durable Queues):** `VERIFIED` (`core/queues.ts`, leases, retries, DLQ, idempotency)
+- **M10 (Persistent Cron Triggers):** `VERIFIED` (`core/cron.ts`, UTC cron matcher & registry)
+- **Deferred per user request:** `M19` (Multi-user/RBAC) and `M20` (Multi-node HA)
+- **Next Milestones:** `M05` (Pages manifests/headers/redirects), `M11` (Durable Objects), `M12` (Secrets & Routing), `M13` (Versioning & Rollback), `M14` (Real Observability), `M15` (Cloudflare Integration), `M16` (CLI), `M17` (Backup & Restore)
 
 ## Resumption Notes
 
