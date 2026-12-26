@@ -33,7 +33,7 @@
 - [x] **M15** — Optional Cloudflare Integration UI & Token Verification (`/admin/cloudflare`, `/admin/api/cloudflare/*`)
 - [x] **M16** — Developer CLI (`cli.ts`)
 - [x] **M17** — Backup & Restore dengan SHA-256 Manifest (`/admin/backups`, `/admin/api/backups`)
-- [x] **M18** — Optional Advanced Services (Workflows, Containers, Vector DB, AI Gateway, Workers AI, Browser Automation — backend + UI interaktif + API)
+- [x] **M18** — Optional Advanced Services (Workflows, Containers dengan Git HTTPS/SSH Deploy Key + Logs, Vector DB, AI Gateway multi-provider terenkripsi, Workers AI CRUD + Inference, Browser Automation)
 - [x] **M19** — Multi-User (`username` + `password`) & RBAC / Workspace Isolation (`/admin/users`, `/admin/api/users`)
 - [x] **M22** — Automated Test Suite (`26/26 PASS`) & Real Resource Benchmarks (`docs/RESOURCE-BENCHMARK.md`)
 
