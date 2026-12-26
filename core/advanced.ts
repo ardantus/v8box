@@ -88,9 +88,17 @@ export class WorkflowEngine {
 export interface ContainerWorkload {
   id: string;
   name: string;
+  sourceType: "image" | "git";
   image: string;
+  gitUrl?: string;
+  branch?: string;
+  buildCommand?: string;
+  startCommand?: string;
+  envVars?: string;
   port: number;
-  status: "registered" | "running" | "stopped";
+  status: "registered" | "building" | "running" | "stopped" | "failed";
+  lastDeployAt?: string;
+  lastLog?: string;
   createdAt: string;
 }
 
@@ -103,7 +111,7 @@ export class ContainerRegistry {
     if (fs.existsSync(this.filePath)) {
       try {
         for (const c of JSON.parse(fs.readFileSync(this.filePath, "utf8")) as ContainerWorkload[]) {
-          if (c?.id) this.items.set(c.id, c);
+          if (c?.id) this.items.set(c.id, { sourceType: "image", ...c });
         }
       } catch { /* ignore */ }
     }
@@ -114,11 +122,30 @@ export class ContainerRegistry {
     fs.writeFileSync(this.filePath, JSON.stringify(Array.from(this.items.values()), null, 2), "utf8");
   }
 
-  register(name: string, image: string, port = 8080): ContainerWorkload {
+  register(
+    name: string,
+    image: string,
+    port = 8080,
+    extra?: {
+      sourceType?: "image" | "git";
+      gitUrl?: string;
+      branch?: string;
+      buildCommand?: string;
+      startCommand?: string;
+      envVars?: string;
+    },
+  ): ContainerWorkload {
+    const sourceType = extra?.sourceType || (extra?.gitUrl ? "git" : "image");
     const rec: ContainerWorkload = {
       id: crypto.randomUUID(),
       name: name.trim(),
-      image: image.trim(),
+      sourceType,
+      image: (image || (sourceType === "git" ? "git-build" : "nginx:alpine")).trim(),
+      gitUrl: extra?.gitUrl?.trim() || undefined,
+      branch: (extra?.branch || "main").trim(),
+      buildCommand: extra?.buildCommand?.trim() || undefined,
+      startCommand: extra?.startCommand?.trim() || undefined,
+      envVars: extra?.envVars?.trim() || undefined,
       port,
       status: "registered",
       createdAt: new Date().toISOString(),
@@ -128,13 +155,27 @@ export class ContainerRegistry {
     return rec;
   }
 
-  update(id: string, patch: Partial<Pick<ContainerWorkload, "name" | "image" | "port" | "status">>): ContainerWorkload {
+  get(id: string): ContainerWorkload | null {
+    return this.items.get(id) || null;
+  }
+
+  update(
+    id: string,
+    patch: Partial<Pick<ContainerWorkload, "name" | "image" | "gitUrl" | "branch" | "buildCommand" | "startCommand" | "envVars" | "port" | "status" | "lastDeployAt" | "lastLog">>,
+  ): ContainerWorkload {
     const rec = this.items.get(id);
     if (!rec) throw new Error("Container not found");
     if (patch.name !== undefined) rec.name = patch.name.trim();
     if (patch.image !== undefined) rec.image = patch.image.trim();
+    if (patch.gitUrl !== undefined) rec.gitUrl = patch.gitUrl.trim() || undefined;
+    if (patch.branch !== undefined) rec.branch = patch.branch.trim() || "main";
+    if (patch.buildCommand !== undefined) rec.buildCommand = patch.buildCommand.trim() || undefined;
+    if (patch.startCommand !== undefined) rec.startCommand = patch.startCommand.trim() || undefined;
+    if (patch.envVars !== undefined) rec.envVars = patch.envVars.trim() || undefined;
     if (patch.port !== undefined) rec.port = Number(patch.port);
     if (patch.status !== undefined) rec.status = patch.status;
+    if (patch.lastDeployAt !== undefined) rec.lastDeployAt = patch.lastDeployAt;
+    if (patch.lastLog !== undefined) rec.lastLog = patch.lastLog;
     this.save();
     return rec;
   }

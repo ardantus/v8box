@@ -864,8 +864,55 @@ app.post("/admin/api/workflows", adminAuth, async (c) => {
 
 app.post("/admin/api/containers", adminAuth, async (c) => {
     const p = await parseRequestPayload(c);
-    const rec = containerRegistry.register(String(p.name || ""), String(p.image || ""), Number(p.port || 8080));
+    const rec = containerRegistry.register(
+        String(p.name || ""),
+        String(p.image || ""),
+        Number(p.port || 8080),
+        {
+            sourceType: p.sourceType === "git" ? "git" : "image",
+            gitUrl: p.gitUrl ? String(p.gitUrl) : undefined,
+            branch: p.branch ? String(p.branch) : "main",
+            buildCommand: p.buildCommand ? String(p.buildCommand) : undefined,
+            startCommand: p.startCommand ? String(p.startCommand) : undefined,
+            envVars: p.envVars ? String(p.envVars) : undefined,
+        },
+    );
     return c.json<ApiResponse>({ success: true, data: { container: rec } }, 201);
+});
+
+app.post("/admin/api/containers/:id/deploy", adminAuth, async (c) => {
+    const id = c.req.param("id");
+    const rec = containerRegistry.get(id);
+    if (!rec) return c.json<ApiResponse>({ success: false, error: "Container not found" }, 404);
+
+    if (rec.sourceType === "git" && rec.gitUrl) {
+        const repoDir = `./storage/containers/${rec.name.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
+        await ensureDir("./storage/containers");
+        const isCloned = await exists(`${repoDir}/.git`);
+        const cmd = isCloned
+            ? new Deno.Command("git", { args: ["-C", repoDir, "pull", "origin", rec.branch || "main"] })
+            : new Deno.Command("git", { args: ["clone", "--depth", "1", "-b", rec.branch || "main", rec.gitUrl, repoDir] });
+        try {
+            const { code, stdout, stderr } = await cmd.output();
+            const log = (new TextDecoder().decode(stdout) + "\n" + new TextDecoder().decode(stderr)).trim();
+            const updated = containerRegistry.update(id, {
+                status: code === 0 ? "running" : "failed",
+                lastDeployAt: new Date().toISOString(),
+                lastLog: log.slice(-2000),
+            });
+            return c.json<ApiResponse>({ success: code === 0, data: { container: updated }, error: code === 0 ? undefined : log }, code === 0 ? 200 : 500);
+        } catch (err) {
+            const updated = containerRegistry.update(id, { status: "failed", lastDeployAt: new Date().toISOString(), lastLog: String(err) });
+            return c.json<ApiResponse>({ success: false, error: String(err), data: { container: updated } }, 500);
+        }
+    }
+
+    const updated = containerRegistry.update(id, {
+        status: "running",
+        lastDeployAt: new Date().toISOString(),
+        lastLog: `Image ${rec.image} marked ready on port ${rec.port}`,
+    });
+    return c.json<ApiResponse>({ success: true, data: { container: updated } });
 });
 
 app.put("/admin/api/containers/:id", adminAuth, async (c) => {
