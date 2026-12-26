@@ -416,8 +416,17 @@ export function renderContainersPage(items: ContainerWorkload[], hostname?: stri
       </div>
     </div>
   </section>`;
+  const logsPanelHtml = `<section id="cLogsPanel" class="v8-card mb-5" style="display:none;">
+    <div class="v8-card-header">
+      <h2 class="v8-card-title" id="cLogsTitle">${icon("terminal", 15)}Deployment Logs</h2>
+      <button type="button" onclick="document.getElementById('cLogsPanel').style.display='none'" class="v8-btn v8-btn-sm">Close</button>
+    </div>
+    <div class="v8-card-body">
+      <pre id="cLogsBody" class="v8-mono text-xs" style="background:var(--bg-code);color:var(--text-code);padding:12px 14px;border-radius:6px;margin:0;overflow-x:auto;white-space:pre-wrap;"></pre>
+    </div>
+  </section>`;
   const scripts = `<script>
-    const CONTAINERS_DATA = ${JSON.stringify(items)};
+    const CONTAINERS_DATA = ${JSON.stringify(items).replaceAll("<", "\\u003c")};
     async function genSshKey(){
       const r=await fetch('/admin/api/containers/ssh-key',{method:'POST'});
       const d=await r.json();
@@ -471,7 +480,14 @@ export function renderContainersPage(items: ContainerWorkload[], hostname?: stri
     }
     function viewLogsC(id){
       const c=CONTAINERS_DATA.find(x=>x.id===id);
-      alert((c && c.lastLog) ? c.lastLog : 'No deployment logs yet.');
+      const panel=document.getElementById('cLogsPanel');
+      const title=document.getElementById('cLogsTitle');
+      const body=document.getElementById('cLogsBody');
+      if(!panel||!body)return;
+      title.textContent='Deployment Logs: '+(c?c.name:id);
+      body.textContent=(c && c.lastLog) ? c.lastLog : 'No deployment logs yet. Click Deploy first.';
+      panel.style.display='';
+      panel.scrollIntoView({behavior:'smooth'});
     }
     async function delC(id){if(!confirm('Delete container service?'))return;const r=await fetch('/admin/api/containers/'+id,{method:'DELETE'});const d=await r.json();if(d.success)location.reload();else alert(d.error);}
   </script>`;
@@ -480,7 +496,7 @@ export function renderContainersPage(items: ContainerWorkload[], hostname?: stri
     desc: "Service registry & source deployment via Git (HTTPS/SSH Deploy Key) or Docker Image. Optional live Docker-socket runner can be attached separately.",
     activeNav: "containers",
     section: "Compute",
-    extraTopHtml: formHtml,
+    extraTopHtml: formHtml + logsPanelHtml,
     scripts,
     columns: ["Service", "Source", "Port", "Status", "Last Deploy", "Actions"],
     rowsHtml: items.map((c) => `<tr><td><strong>${escapeHtml(c.name)}</strong></td><td class="v8-mono text-xs">${c.sourceType === "git" ? `${escapeHtml(c.gitUrl || "-")} (${escapeHtml(c.branch || "main")})` : escapeHtml(c.image)}</td><td class="v8-mono">${c.port}</td><td><span class="v8-badge ${c.status === "running" ? "v8-badge-success" : c.status === "failed" ? "v8-badge-error" : "v8-badge-neutral"}">${escapeHtml(c.status)}</span></td><td class="text-xs text-muted">${escapeHtml(c.lastDeployAt ? c.lastDeployAt.slice(0, 16).replace("T", " ") : "Never")}</td><td class="flex gap-2"><button type="button" onclick="deployC('${escapeHtml(c.id)}')" class="v8-btn v8-btn-primary v8-btn-sm">Deploy</button><button type="button" onclick="viewLogsC('${escapeHtml(c.id)}')" class="v8-btn v8-btn-sm">Logs</button><button type="button" onclick="editC('${escapeHtml(c.id)}')" class="v8-btn v8-btn-sm">Edit</button><button type="button" onclick="delC('${escapeHtml(c.id)}')" class="v8-btn v8-btn-danger v8-btn-sm">Delete</button></td></tr>`).join(""),
