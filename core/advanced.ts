@@ -128,6 +128,23 @@ export class ContainerRegistry {
     return rec;
   }
 
+  update(id: string, patch: Partial<Pick<ContainerWorkload, "name" | "image" | "port" | "status">>): ContainerWorkload {
+    const rec = this.items.get(id);
+    if (!rec) throw new Error("Container not found");
+    if (patch.name !== undefined) rec.name = patch.name.trim();
+    if (patch.image !== undefined) rec.image = patch.image.trim();
+    if (patch.port !== undefined) rec.port = Number(patch.port);
+    if (patch.status !== undefined) rec.status = patch.status;
+    this.save();
+    return rec;
+  }
+
+  delete(id: string): boolean {
+    const ok = this.items.delete(id);
+    if (ok) this.save();
+    return ok;
+  }
+
   list(): ContainerWorkload[] {
     return Array.from(this.items.values());
   }
@@ -192,6 +209,16 @@ export class VectorStore {
     const counts = new Map<string, number>();
     for (const v of this.vectors) counts.set(v.namespace, (counts.get(v.namespace) || 0) + 1);
     return Array.from(counts.entries()).map(([namespace, count]) => ({ namespace, count }));
+  }
+
+  deleteNamespace(namespace: string): boolean {
+    const before = this.vectors.length;
+    this.vectors = this.vectors.filter((v) => v.namespace !== namespace);
+    if (this.vectors.length !== before) {
+      this.save();
+      return true;
+    }
+    return false;
   }
 }
 
@@ -310,6 +337,26 @@ export class AiGatewayRegistry {
     return safe;
   }
 
+  updateProvider(
+    id: string,
+    patch: { name?: string; endpoint?: string; defaultModel?: string; accountId?: string; apiKey?: string; enabled?: boolean },
+  ): SafeAiProviderConfig {
+    const rec = this.providers.find((p) => p.id === id);
+    if (!rec) throw new Error("AI provider not found");
+    if (patch.name !== undefined) rec.name = patch.name.trim();
+    if (patch.endpoint !== undefined) rec.endpoint = patch.endpoint.trim();
+    if (patch.defaultModel !== undefined) rec.defaultModel = patch.defaultModel.trim();
+    if (patch.accountId !== undefined) rec.accountId = patch.accountId.trim() || undefined;
+    if (patch.enabled !== undefined) rec.enabled = Boolean(patch.enabled);
+    if (patch.apiKey && patch.apiKey.trim()) {
+      rec.encryptedApiKey = this.encryptKey(patch.apiKey.trim());
+      rec.hasApiKey = true;
+    }
+    this.save();
+    const { encryptedApiKey: _hidden, ...safe } = rec;
+    return safe;
+  }
+
   deleteProvider(id: string): boolean {
     const before = this.providers.length;
     this.providers = this.providers.filter((p) => p.id !== id);
@@ -395,5 +442,15 @@ export class BrowserJobRegistry {
 
   list(): BrowserJobRecord[] {
     return this.jobs.slice().reverse();
+  }
+
+  delete(id: string): boolean {
+    const before = this.jobs.length;
+    this.jobs = this.jobs.filter((j) => j.id !== id);
+    if (this.jobs.length !== before) {
+      this.save();
+      return true;
+    }
+    return false;
   }
 }

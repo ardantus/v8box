@@ -171,6 +171,12 @@ export class RouteRegistry {
     return Array.from(this.routes.values());
   }
 
+  delete(id: string): boolean {
+    const ok = this.routes.delete(id);
+    if (ok) this.save();
+    return ok;
+  }
+
   resolve(hostname: string, reqPath: string): RouteRecord | null {
     const cleanHost = hostname.split(":")[0].toLowerCase();
     for (const r of this.routes.values()) {

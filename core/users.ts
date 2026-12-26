@@ -109,6 +109,15 @@ export class UserStore {
     return user.workspaceId === workspaceId;
   }
 
+  updateRole(id: string, role: UserRole): SafeUserRecord {
+    const u = this.users.get(id);
+    if (!u) throw new Error("User not found");
+    u.role = role;
+    this.save();
+    const { passwordHash: _hidden, ...safe } = u;
+    return safe;
+  }
+
   delete(id: string): boolean {
     const u = this.users.get(id);
     if (!u || u.username === "admin") return false;

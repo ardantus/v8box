@@ -863,11 +863,31 @@ app.post("/admin/api/containers", adminAuth, async (c) => {
     return c.json<ApiResponse>({ success: true, data: { container: rec } }, 201);
 });
 
+app.put("/admin/api/containers/:id", adminAuth, async (c) => {
+    try {
+        const p = await parseRequestPayload(c);
+        const rec = containerRegistry.update(c.req.param("id"), p as Record<string, unknown>);
+        return c.json<ApiResponse>({ success: true, data: { container: rec } });
+    } catch (e) { return c.json<ApiResponse>({ success: false, error: String(e) }, 400); }
+});
+
+app.delete("/admin/api/containers/:id", adminAuth, (c) => {
+    const ok = containerRegistry.delete(c.req.param("id"));
+    if (!ok) return c.json<ApiResponse>({ success: false, error: "Container not found" }, 404);
+    return c.json<ApiResponse>({ success: true });
+});
+
 app.post("/admin/api/vector", adminAuth, async (c) => {
     const p = await parseRequestPayload(c);
     if (!Array.isArray(p.values)) return c.json<ApiResponse>({ success: false, error: "values must be number[]" }, 400);
     vectorStore.upsert(String(p.namespace || "default"), String(p.id || ""), p.values.map(Number));
     return c.json<ApiResponse>({ success: true }, 201);
+});
+
+app.delete("/admin/api/vector/:ns", adminAuth, (c) => {
+    const ok = vectorStore.deleteNamespace(c.req.param("ns"));
+    if (!ok) return c.json<ApiResponse>({ success: false, error: "Namespace not found" }, 404);
+    return c.json<ApiResponse>({ success: true });
 });
 
 app.post("/admin/api/ai-gateway", adminAuth, async (c) => {
@@ -883,6 +903,14 @@ app.post("/admin/api/ai-gateway", adminAuth, async (c) => {
     });
     auditLogger.record({ actor: String(c.get("actor") || "admin"), action: "ai_provider.create", resource: `${rec.provider}:${rec.name}`, status: "success" });
     return c.json<ApiResponse>({ success: true, data: { provider: rec } }, 201);
+});
+
+app.put("/admin/api/ai-gateway/:id", adminAuth, async (c) => {
+    try {
+        const p = await parseRequestPayload(c);
+        const rec = aiGatewayRegistry.updateProvider(c.req.param("id"), p as Record<string, unknown>);
+        return c.json<ApiResponse>({ success: true, data: { provider: rec } });
+    } catch (e) { return c.json<ApiResponse>({ success: false, error: String(e) }, 400); }
 });
 
 app.delete("/admin/api/ai-gateway/:id", adminAuth, (c) => {
@@ -917,12 +945,48 @@ app.post("/admin/api/browser", adminAuth, async (c) => {
     return c.json<ApiResponse>({ success: true, data: { job: rec } }, 201);
 });
 
+app.delete("/admin/api/browser/:id", adminAuth, (c) => {
+    const ok = browserJobRegistry.delete(c.req.param("id"));
+    if (!ok) return c.json<ApiResponse>({ success: false, error: "Job not found" }, 404);
+    return c.json<ApiResponse>({ success: true });
+});
+
 app.post("/admin/api/cron", adminAuth, async (c) => {
     try {
         const p = await parseRequestPayload(c);
         const rec = cronRegistry.create(String(p.workerName || ""), String(p.expression || ""));
         return c.json<ApiResponse>({ success: true, data: { schedule: rec } }, 201);
     } catch (e) { return c.json<ApiResponse>({ success: false, error: String(e) }, 400); }
+});
+
+app.put("/admin/api/cron/:id", adminAuth, async (c) => {
+    try {
+        const p = await parseRequestPayload(c);
+        const rec = cronRegistry.update(c.req.param("id"), p as { expression?: string; enabled?: boolean });
+        return c.json<ApiResponse>({ success: true, data: { schedule: rec } });
+    } catch (e) { return c.json<ApiResponse>({ success: false, error: String(e) }, 400); }
+});
+
+app.delete("/admin/api/cron/:id", adminAuth, (c) => {
+    const ok = cronRegistry.delete(c.req.param("id"));
+    if (!ok) return c.json<ApiResponse>({ success: false, error: "Schedule not found" }, 404);
+    return c.json<ApiResponse>({ success: true });
+});
+
+app.delete("/admin/api/routes/:id", adminAuth, (c) => {
+    const ok = routeRegistry.delete(c.req.param("id"));
+    if (!ok) return c.json<ApiResponse>({ success: false, error: "Route not found" }, 404);
+    return c.json<ApiResponse>({ success: true });
+});
+
+app.delete("/admin/api/secrets/:projectId/:env/:key", adminAuth, (c) => {
+    const ok = secretStore.delete(
+        c.req.param("projectId"),
+        c.req.param("env") as "development" | "staging" | "production",
+        c.req.param("key"),
+    );
+    if (!ok) return c.json<ApiResponse>({ success: false, error: "Secret not found" }, 404);
+    return c.json<ApiResponse>({ success: true });
 });
 
 app.post("/admin/api/routes", adminAuth, async (c) => {

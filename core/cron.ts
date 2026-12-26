@@ -108,4 +108,22 @@ export class CronRegistry {
     rec.lastStatus = status;
     this.save();
   }
+
+  update(id: string, patch: { expression?: string; enabled?: boolean }): CronScheduleRecord {
+    const rec = this.schedules.get(id);
+    if (!rec) throw new Error("Schedule not found");
+    if (patch.expression !== undefined) {
+      if (!isValidCronExpression(patch.expression)) throw new Error(`Invalid cron expression: ${patch.expression}`);
+      rec.expression = patch.expression.trim();
+    }
+    if (patch.enabled !== undefined) rec.enabled = Boolean(patch.enabled);
+    this.save();
+    return rec;
+  }
+
+  delete(id: string): boolean {
+    const ok = this.schedules.delete(id);
+    if (ok) this.save();
+    return ok;
+  }
 }

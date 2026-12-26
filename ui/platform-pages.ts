@@ -95,7 +95,11 @@ export function renderSimpleTablePage(options: {
 
 export function renderCronPage(schedules: CronScheduleRecord[], hostname?: string): string {
   const formHtml = `<section class="v8-card mb-5"><div class="v8-card-header"><h2 class="v8-card-title">${icon("plus", 15)}Add Cron Trigger</h2></div><div class="v8-card-body"><div class="v8-grid v8-grid-3" style="align-items:end;"><input id="crW" class="v8-input v8-mono" placeholder="hello.ts"><input id="crE" class="v8-input v8-mono" placeholder="*/5 * * * *"><button type="button" onclick="addCr()" class="v8-btn v8-btn-primary">Create Schedule</button></div></div></section>`;
-  const scripts = `<script>async function addCr(){const workerName=document.getElementById('crW').value.trim(),expression=document.getElementById('crE').value.trim();if(!workerName||!expression)return alert('Worker & cron expression required');const r=await fetch('/admin/api/cron',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({workerName,expression})});const d=await r.json();if(d.success)location.reload();else alert(d.error);}</script>`;
+  const scripts = `<script>
+    async function addCr(){const workerName=document.getElementById('crW').value.trim(),expression=document.getElementById('crE').value.trim();if(!workerName||!expression)return alert('Worker & cron expression required');const r=await fetch('/admin/api/cron',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({workerName,expression})});const d=await r.json();if(d.success)location.reload();else alert(d.error);}
+    async function editCr(id,cur){const expression=prompt('Edit cron expression (UTC):',cur);if(!expression)return;const r=await fetch('/admin/api/cron/'+id,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({expression})});const d=await r.json();if(d.success)location.reload();else alert(d.error);}
+    async function delCr(id){if(!confirm('Delete schedule?'))return;const r=await fetch('/admin/api/cron/'+id,{method:'DELETE'});const d=await r.json();if(d.success)location.reload();else alert(d.error);}
+  </script>`;
   return renderSimpleTablePage({
     title: "Cron Triggers",
     desc: "Persistent UTC schedules for automated Worker execution.",
@@ -103,8 +107,8 @@ export function renderCronPage(schedules: CronScheduleRecord[], hostname?: strin
     section: "Compute",
     extraTopHtml: formHtml,
     scripts,
-    columns: ["Worker", "Schedule (UTC)", "Status", "Last Run"],
-    rowsHtml: schedules.map((s) => `<tr><td class="v8-mono">${escapeHtml(s.workerName)}</td><td class="v8-mono">${escapeHtml(s.expression)}</td><td><span class="v8-badge ${s.enabled ? "v8-badge-success" : "v8-badge-neutral"}">${s.enabled ? "Enabled" : "Disabled"}</span></td><td class="text-sm text-muted">${escapeHtml(s.lastRunAt || "Never")}</td></tr>`).join(""),
+    columns: ["Worker", "Schedule (UTC)", "Status", "Last Run", "Actions"],
+    rowsHtml: schedules.map((s) => `<tr><td class="v8-mono">${escapeHtml(s.workerName)}</td><td class="v8-mono">${escapeHtml(s.expression)}</td><td><span class="v8-badge ${s.enabled ? "v8-badge-success" : "v8-badge-neutral"}">${s.enabled ? "Enabled" : "Disabled"}</span></td><td class="text-sm text-muted">${escapeHtml(s.lastRunAt || "Never")}</td><td class="flex gap-2"><button type="button" onclick="editCr('${escapeHtml(s.id)}','${escapeHtml(s.expression)}')" class="v8-btn v8-btn-sm">Edit</button><button type="button" onclick="delCr('${escapeHtml(s.id)}')" class="v8-btn v8-btn-danger v8-btn-sm">Delete</button></td></tr>`).join(""),
     emptyTitle: "No cron triggers configured yet",
     hostname,
   });
@@ -151,7 +155,10 @@ export function renderQueuesPage(stats: Array<{ name: string; pending: number; l
 
 export function renderRoutesPage(routes: RouteRecord[], hostname?: string): string {
   const formHtml = `<section class="v8-card mb-5"><div class="v8-card-header"><h2 class="v8-card-title">${icon("plus", 15)}Add Custom Route</h2></div><div class="v8-card-body"><div class="v8-grid v8-grid-4" style="align-items:end;"><input id="rtH" class="v8-input v8-mono" placeholder="app.local"><input id="rtP" class="v8-input v8-mono" value="/*"><input id="rtT" class="v8-input v8-mono" placeholder="hello.ts"><button type="button" onclick="addRt()" class="v8-btn v8-btn-primary">Add Route</button></div></div></section>`;
-  const scripts = `<script>async function addRt(){const hostname=document.getElementById('rtH').value.trim(),pattern=document.getElementById('rtP').value.trim()||'/*',targetName=document.getElementById('rtT').value.trim();if(!hostname||!targetName)return alert('Hostname & target required');const r=await fetch('/admin/api/routes',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({projectId:'default',hostname,pattern,targetType:'worker',targetName,tlsMode:'local'})});const d=await r.json();if(d.success)location.reload();else alert(d.error);}</script>`;
+  const scripts = `<script>
+    async function addRt(){const hostname=document.getElementById('rtH').value.trim(),pattern=document.getElementById('rtP').value.trim()||'/*',targetName=document.getElementById('rtT').value.trim();if(!hostname||!targetName)return alert('Hostname & target required');const r=await fetch('/admin/api/routes',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({projectId:'default',hostname,pattern,targetType:'worker',targetName,tlsMode:'local'})});const d=await r.json();if(d.success)location.reload();else alert(d.error);}
+    async function delRt(id){if(!confirm('Delete route?'))return;const r=await fetch('/admin/api/routes/'+id,{method:'DELETE'});const d=await r.json();if(d.success)location.reload();else alert(d.error);}
+  </script>`;
   return renderSimpleTablePage({
     title: "Routes & Domains",
     desc: "Custom domains and path-based routing for Workers and Pages.",
@@ -159,8 +166,8 @@ export function renderRoutesPage(routes: RouteRecord[], hostname?: string): stri
     section: "Networking",
     extraTopHtml: formHtml,
     scripts,
-    columns: ["Hostname", "Pattern", "Target", "TLS Mode"],
-    rowsHtml: routes.map((r) => `<tr><td class="v8-mono">${escapeHtml(r.hostname)}</td><td class="v8-mono">${escapeHtml(r.pattern)}</td><td>${escapeHtml(r.targetType)}: ${escapeHtml(r.targetName)}</td><td><span class="v8-badge v8-badge-neutral">${escapeHtml(r.tlsMode)}</span></td></tr>`).join(""),
+    columns: ["Hostname", "Pattern", "Target", "TLS Mode", "Actions"],
+    rowsHtml: routes.map((r) => `<tr><td class="v8-mono">${escapeHtml(r.hostname)}</td><td class="v8-mono">${escapeHtml(r.pattern)}</td><td>${escapeHtml(r.targetType)}: ${escapeHtml(r.targetName)}</td><td><span class="v8-badge v8-badge-neutral">${escapeHtml(r.tlsMode)}</span></td><td><button type="button" onclick="delRt('${escapeHtml(r.id)}')" class="v8-btn v8-btn-danger v8-btn-sm">Delete</button></td></tr>`).join(""),
     emptyTitle: "No custom routes configured yet",
     hostname,
   });
@@ -168,7 +175,10 @@ export function renderRoutesPage(routes: RouteRecord[], hostname?: string): stri
 
 export function renderTokensPage(tokens: Array<{ id: string; name: string; prefix: string; scopes: string[]; createdAt: string; revokedAt?: string }>, hostname?: string): string {
   const formHtml = `<section class="v8-card mb-5"><div class="v8-card-header"><h2 class="v8-card-title">${icon("plus", 15)}Create API Token</h2></div><div class="v8-card-body"><div class="flex gap-2"><input id="tkName" class="v8-input" placeholder="cli-token"><button type="button" onclick="addTk()" class="v8-btn v8-btn-primary">Generate Token</button></div><div id="tkOut" class="mt-3"></div></div></section>`;
-  const scripts = `<script>async function addTk(){const name=document.getElementById('tkName').value.trim();if(!name)return alert('Token name required');const r=await fetch('/admin/api/tokens',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name,scopes:['admin:*']})});const d=await r.json();if(d.success){document.getElementById('tkOut').innerHTML='<div class="v8-alert v8-alert-success">Copy token now (shown once): <code class="v8-mono">'+d.data.token+'</code></div>';}else alert(d.error);}</script>`;
+  const scripts = `<script>
+    async function addTk(){const name=document.getElementById('tkName').value.trim();if(!name)return alert('Token name required');const r=await fetch('/admin/api/tokens',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name,scopes:['admin:*']})});const d=await r.json();if(d.success){document.getElementById('tkOut').innerHTML='<div class="v8-alert v8-alert-success">Copy token now (shown once): <code class="v8-mono">'+d.data.token+'</code></div>';}else alert(d.error);}
+    async function revTk(id){if(!confirm('Revoke this token?'))return;const r=await fetch('/admin/api/tokens/'+id,{method:'DELETE'});const d=await r.json();if(d.success)location.reload();else alert(d.error);}
+  </script>`;
   return renderSimpleTablePage({
     title: "API Tokens",
     desc: "Scoped SHA-256-hashed bearer tokens for CLI and CI/CD automation.",
@@ -176,16 +186,19 @@ export function renderTokensPage(tokens: Array<{ id: string; name: string; prefi
     section: "Security",
     extraTopHtml: formHtml,
     scripts,
-    columns: ["Name", "Prefix", "Scopes", "Status"],
-    rowsHtml: tokens.map((t) => `<tr><td><strong>${escapeHtml(t.name)}</strong></td><td class="v8-mono">${escapeHtml(t.prefix)}...</td><td class="v8-mono text-xs">${escapeHtml(t.scopes.join(", "))}</td><td><span class="v8-badge ${t.revokedAt ? "v8-badge-error" : "v8-badge-success"}">${t.revokedAt ? "Revoked" : "Active"}</span></td></tr>`).join(""),
+    columns: ["Name", "Prefix", "Scopes", "Status", "Actions"],
+    rowsHtml: tokens.map((t) => `<tr><td><strong>${escapeHtml(t.name)}</strong></td><td class="v8-mono">${escapeHtml(t.prefix)}...</td><td class="v8-mono text-xs">${escapeHtml(t.scopes.join(", "))}</td><td><span class="v8-badge ${t.revokedAt ? "v8-badge-error" : "v8-badge-success"}">${t.revokedAt ? "Revoked" : "Active"}</span></td><td>${t.revokedAt ? "-" : `<button type="button" onclick="revTk('${escapeHtml(t.id)}')" class="v8-btn v8-btn-danger v8-btn-sm">Revoke</button>`}</td></tr>`).join(""),
     emptyTitle: "No API tokens created yet",
     hostname,
   });
 }
 
 export function renderSecretsPage(secrets: Array<{ projectId: string; environment: string; key: string; version: number; maskedValue: string }>, hostname?: string): string {
-  const formHtml = `<section class="v8-card mb-5"><div class="v8-card-header"><h2 class="v8-card-title">${icon("plus", 15)}Store Encrypted Secret</h2></div><div class="v8-card-body"><div class="v8-grid v8-grid-4" style="align-items:end;"><input id="secP" class="v8-input" value="default" placeholder="projectId"><input id="secK" class="v8-input v8-mono" placeholder="SECRET_KEY"><input id="secV" type="password" class="v8-input" placeholder="secret value"><button type="button" onclick="addSec()" class="v8-btn v8-btn-primary">Encrypt & Save</button></div></div></section>`;
-  const scripts = `<script>async function addSec(){const projectId=document.getElementById('secP').value.trim()||'default',key=document.getElementById('secK').value.trim(),value=document.getElementById('secV').value;if(!key||!value)return alert('Key & value required');const r=await fetch('/admin/api/secrets',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({projectId,environment:'production',key,value})});const d=await r.json();if(d.success)location.reload();else alert(d.error);}</script>`;
+  const formHtml = `<section class="v8-card mb-5"><div class="v8-card-header"><h2 class="v8-card-title">${icon("plus", 15)}Store / Rotate Encrypted Secret</h2></div><div class="v8-card-body"><div class="v8-grid v8-grid-4" style="align-items:end;"><input id="secP" class="v8-input" value="default" placeholder="projectId"><input id="secK" class="v8-input v8-mono" placeholder="SECRET_KEY"><input id="secV" type="password" class="v8-input" placeholder="secret value"><button type="button" onclick="addSec()" class="v8-btn v8-btn-primary">Encrypt & Save</button></div></div></section>`;
+  const scripts = `<script>
+    async function addSec(){const projectId=document.getElementById('secP').value.trim()||'default',key=document.getElementById('secK').value.trim(),value=document.getElementById('secV').value;if(!key||!value)return alert('Key & value required');const r=await fetch('/admin/api/secrets',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({projectId,environment:'production',key,value})});const d=await r.json();if(d.success)location.reload();else alert(d.error);}
+    async function delSec(p,e,k){if(!confirm('Delete secret '+k+'?'))return;const r=await fetch('/admin/api/secrets/'+encodeURIComponent(p)+'/'+encodeURIComponent(e)+'/'+encodeURIComponent(k),{method:'DELETE'});const d=await r.json();if(d.success)location.reload();else alert(d.error);}
+  </script>`;
   return renderSimpleTablePage({
     title: "Secrets",
     desc: "AES-256-GCM encrypted secrets at rest — values are never exposed in UI or API responses.",
@@ -193,8 +206,8 @@ export function renderSecretsPage(secrets: Array<{ projectId: string; environmen
     section: "Security",
     extraTopHtml: formHtml,
     scripts,
-    columns: ["Project", "Environment", "Key", "Value", "Version"],
-    rowsHtml: secrets.map((s) => `<tr><td class="v8-mono text-xs">${escapeHtml(s.projectId)}</td><td><span class="v8-badge v8-badge-info">${escapeHtml(s.environment)}</span></td><td class="v8-mono"><strong>${escapeHtml(s.key)}</strong></td><td class="v8-mono text-muted">${escapeHtml(s.maskedValue)}</td><td>v${s.version}</td></tr>`).join(""),
+    columns: ["Project", "Environment", "Key", "Value", "Version", "Actions"],
+    rowsHtml: secrets.map((s) => `<tr><td class="v8-mono text-xs">${escapeHtml(s.projectId)}</td><td><span class="v8-badge v8-badge-info">${escapeHtml(s.environment)}</span></td><td class="v8-mono"><strong>${escapeHtml(s.key)}</strong></td><td class="v8-mono text-muted">${escapeHtml(s.maskedValue)}</td><td>v${s.version}</td><td><button type="button" onclick="delSec('${escapeHtml(s.projectId)}','${escapeHtml(s.environment)}','${escapeHtml(s.key)}')" class="v8-btn v8-btn-danger v8-btn-sm">Delete</button></td></tr>`).join(""),
     emptyTitle: "No encrypted secrets stored yet",
     hostname,
   });
@@ -326,7 +339,11 @@ export function renderWorkflowsPage(runs: WorkflowRunRecord[], hostname?: string
 
 export function renderContainersPage(items: ContainerWorkload[], hostname?: string): string {
   const formHtml = `<section class="v8-card mb-5"><div class="v8-card-header"><h2 class="v8-card-title">${icon("plus", 15)}Register Container</h2></div><div class="v8-card-body"><div class="v8-grid v8-grid-4" style="align-items:end;"><input id="cName" class="v8-input" placeholder="name"><input id="cImg" class="v8-input v8-mono" placeholder="nginx:alpine"><input id="cPort" type="number" class="v8-input" value="8080"><button type="button" onclick="addC()" class="v8-btn v8-btn-primary">Register</button></div></div></section>`;
-  const scripts = `<script>async function addC(){const name=document.getElementById('cName').value.trim(),image=document.getElementById('cImg').value.trim(),port=Number(document.getElementById('cPort').value||8080);if(!name||!image)return alert('Name & image required');const r=await fetch('/admin/api/containers',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name,image,port})});const d=await r.json();if(d.success)location.reload();else alert(d.error);}</script>`;
+  const scripts = `<script>
+    async function addC(){const name=document.getElementById('cName').value.trim(),image=document.getElementById('cImg').value.trim(),port=Number(document.getElementById('cPort').value||8080);if(!name||!image)return alert('Name & image required');const r=await fetch('/admin/api/containers',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name,image,port})});const d=await r.json();if(d.success)location.reload();else alert(d.error);}
+    async function editC(id,curImg,curPort){const image=prompt('Image:',curImg);if(!image)return;const port=Number(prompt('Port:',curPort)||curPort);const r=await fetch('/admin/api/containers/'+id,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({image,port})});const d=await r.json();if(d.success)location.reload();else alert(d.error);}
+    async function delC(id){if(!confirm('Delete container?'))return;const r=await fetch('/admin/api/containers/'+id,{method:'DELETE'});const d=await r.json();if(d.success)location.reload();else alert(d.error);}
+  </script>`;
   return renderSimpleTablePage({
     title: "Containers",
     desc: "Optional container workload definitions for sidecars and long-running services.",
@@ -334,8 +351,8 @@ export function renderContainersPage(items: ContainerWorkload[], hostname?: stri
     section: "Compute",
     extraTopHtml: formHtml,
     scripts,
-    columns: ["Name", "Image", "Port", "Status"],
-    rowsHtml: items.map((c) => `<tr><td><strong>${escapeHtml(c.name)}</strong></td><td class="v8-mono text-sm">${escapeHtml(c.image)}</td><td class="v8-mono">${c.port}</td><td><span class="v8-badge v8-badge-neutral">${escapeHtml(c.status)}</span></td></tr>`).join(""),
+    columns: ["Name", "Image", "Port", "Status", "Actions"],
+    rowsHtml: items.map((c) => `<tr><td><strong>${escapeHtml(c.name)}</strong></td><td class="v8-mono text-sm">${escapeHtml(c.image)}</td><td class="v8-mono">${c.port}</td><td><span class="v8-badge v8-badge-neutral">${escapeHtml(c.status)}</span></td><td class="flex gap-2"><button type="button" onclick="editC('${escapeHtml(c.id)}','${escapeHtml(c.image)}',${c.port})" class="v8-btn v8-btn-sm">Edit</button><button type="button" onclick="delC('${escapeHtml(c.id)}')" class="v8-btn v8-btn-danger v8-btn-sm">Delete</button></td></tr>`).join(""),
     emptyTitle: "No container workloads registered yet",
     hostname,
   });
@@ -343,7 +360,10 @@ export function renderContainersPage(items: ContainerWorkload[], hostname?: stri
 
 export function renderVectorPage(namespaces: Array<{ namespace: string; count: number }>, hostname?: string): string {
   const formHtml = `<section class="v8-card mb-5"><div class="v8-card-header"><h2 class="v8-card-title">${icon("plus", 15)}Upsert Vector</h2></div><div class="v8-card-body"><div class="v8-grid v8-grid-4" style="align-items:end;"><input id="vNs" class="v8-input" placeholder="namespace (docs)"><input id="vId" class="v8-input" placeholder="id (doc-1)"><input id="vVals" class="v8-input v8-mono" placeholder="[1, 0, 0]"><button type="button" onclick="addV()" class="v8-btn v8-btn-primary">Upsert</button></div></div></section>`;
-  const scripts = `<script>async function addV(){const namespace=document.getElementById('vNs').value.trim(),id=document.getElementById('vId').value.trim();let values;try{values=JSON.parse(document.getElementById('vVals').value);}catch{return alert('Invalid JSON array');}const r=await fetch('/admin/api/vector',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({namespace,id,values})});const d=await r.json();if(d.success)location.reload();else alert(d.error);}</script>`;
+  const scripts = `<script>
+    async function addV(){const namespace=document.getElementById('vNs').value.trim(),id=document.getElementById('vId').value.trim();let values;try{values=JSON.parse(document.getElementById('vVals').value);}catch{return alert('Invalid JSON array');}const r=await fetch('/admin/api/vector',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({namespace,id,values})});const d=await r.json();if(d.success)location.reload();else alert(d.error);}
+    async function delV(ns){if(!confirm('Delete vector namespace '+ns+'?'))return;const r=await fetch('/admin/api/vector/'+encodeURIComponent(ns),{method:'DELETE'});const d=await r.json();if(d.success)location.reload();else alert(d.error);}
+  </script>`;
   return renderSimpleTablePage({
     title: "Vector Database",
     desc: "Local cosine-similarity vector index for RAG and semantic search.",
@@ -351,8 +371,8 @@ export function renderVectorPage(namespaces: Array<{ namespace: string; count: n
     section: "Storage & Databases",
     extraTopHtml: formHtml,
     scripts,
-    columns: ["Namespace", "Vectors", "Metric"],
-    rowsHtml: namespaces.map((n) => `<tr><td class="v8-mono"><strong>${escapeHtml(n.namespace)}</strong></td><td>${n.count}</td><td>Cosine Similarity</td></tr>`).join(""),
+    columns: ["Namespace", "Vectors", "Metric", "Actions"],
+    rowsHtml: namespaces.map((n) => `<tr><td class="v8-mono"><strong>${escapeHtml(n.namespace)}</strong></td><td>${n.count}</td><td>Cosine Similarity</td><td><button type="button" onclick="delV('${escapeHtml(n.namespace)}')" class="v8-btn v8-btn-danger v8-btn-sm">Delete</button></td></tr>`).join(""),
     emptyTitle: "No vector namespaces indexed yet",
     hostname,
   });
@@ -445,33 +465,53 @@ export function renderAiGatewayPage(providers: SafeAiProviderConfig[], hostname?
 
 export function renderWorkersAiPage(providers: SafeAiProviderConfig[], hostname?: string): string {
   const options = providers.map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)} (${escapeHtml(p.provider)} · ${escapeHtml(p.defaultModel)})</option>`).join("");
+  const addHtml = `<section class="v8-card mb-5">
+    <div class="v8-card-header"><h2 class="v8-card-title">${icon("plus", 15)}Add Workers AI Model / Provider</h2></div>
+    <div class="v8-card-body">
+      <div class="v8-grid v8-grid-4" style="align-items:end;">
+        <select id="wProv" class="v8-select"><option value="cloudflare">Cloudflare</option><option value="openrouter">OpenRouter</option><option value="yetaai">YetaAI</option><option value="gemini">Gemini</option><option value="anthropic">Anthropic</option><option value="openai">OpenAI</option><option value="ollama">Ollama</option></select>
+        <input id="wName" class="v8-input" placeholder="Display Name">
+        <input id="wMod" class="v8-input v8-mono" placeholder="Model ID">
+        <input id="wKey" type="password" class="v8-input v8-mono" placeholder="API Key / Token">
+      </div>
+      <button type="button" onclick="addWai()" class="v8-btn v8-btn-primary mt-3">${icon("plus", 14)}Add Model</button>
+    </div>
+  </section>`;
   const testHtml = providers.length === 0 ? "" : `<section class="v8-card mb-5">
     <div class="v8-card-header"><h2 class="v8-card-title">${icon("sparkles", 15)}Test AI Inference</h2></div>
     <div class="v8-card-body">
-      <div class="v8-field"><label class="v8-label">Select Provider</label><select id="waiProv" class="v8-select">${options}</select></div>
+      <div class="v8-field"><label class="v8-label">Select Model</label><select id="waiProv" class="v8-select">${options}</select></div>
       <div class="v8-field"><label class="v8-label">Prompt</label><textarea id="waiPrompt" rows="2" class="v8-textarea" placeholder="Say hello from V8Box!"></textarea></div>
       <button type="button" onclick="runWai()" class="v8-btn v8-btn-primary">${icon("play", 14)}Run Inference</button>
       <pre id="waiOut" class="v8-mono text-xs mt-3" style="background:var(--bg-code);color:var(--text-code);padding:12px;border-radius:6px;display:none;overflow-x:auto;"></pre>
     </div>
   </section>`;
-  const scripts = `<script>async function runWai(){const providerId=document.getElementById('waiProv').value,prompt=document.getElementById('waiPrompt').value.trim();if(!prompt)return alert('Enter prompt');const out=document.getElementById('waiOut');out.style.display='block';out.textContent='Calling provider...';const r=await fetch('/admin/api/ai-gateway/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({providerId,prompt})});const d=await r.json();out.textContent=JSON.stringify(d,null,2);}</script>`;
+  const scripts = `<script>
+    async function addWai(){const provider=document.getElementById('wProv').value,name=document.getElementById('wName').value.trim()||provider,defaultModel=document.getElementById('wMod').value.trim(),apiKey=document.getElementById('wKey').value.trim();const r=await fetch('/admin/api/ai-gateway',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name,provider,defaultModel,apiKey,enabled:true})});const d=await r.json();if(d.success)location.reload();else alert(d.error);}
+    async function editWai(id,curModel){const defaultModel=prompt('Edit Model ID:',curModel);if(!defaultModel)return;const apiKey=prompt('New API Key (leave empty to keep existing):','')||'';const r=await fetch('/admin/api/ai-gateway/'+id,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({defaultModel,apiKey:apiKey||undefined})});const d=await r.json();if(d.success)location.reload();else alert(d.error);}
+    async function delWai(id){if(!confirm('Delete this Workers AI model?'))return;const r=await fetch('/admin/api/ai-gateway/'+id,{method:'DELETE'});const d=await r.json();if(d.success)location.reload();else alert(d.error);}
+    async function runWai(){const providerId=document.getElementById('waiProv').value,prompt=document.getElementById('waiPrompt').value.trim();if(!prompt)return alert('Enter prompt');const out=document.getElementById('waiOut');out.style.display='block';out.textContent='Calling provider...';const r=await fetch('/admin/api/ai-gateway/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({providerId,prompt})});const d=await r.json();out.textContent=JSON.stringify(d,null,2);}
+  </script>`;
   return renderSimpleTablePage({
     title: "Workers AI",
-    desc: "Serverless inference endpoints backed by your configured AI Gateway providers.",
+    desc: "Manage AI models (Add / Edit / Delete) and run live inference via configured providers.",
     activeNav: "workers-ai",
     section: "AI & Automation",
-    extraTopHtml: testHtml,
+    extraTopHtml: addHtml + testHtml,
     scripts,
-    columns: ["Model", "Provider", "Type", "Endpoint"],
-    rowsHtml: providers.map((p) => `<tr><td class="v8-mono"><strong>${escapeHtml(p.defaultModel)}</strong></td><td>${escapeHtml(p.name)}</td><td><span class="v8-badge v8-badge-info">${escapeHtml(p.provider)}</span></td><td class="v8-mono text-xs">${escapeHtml(p.endpoint)}</td></tr>`).join(""),
-    emptyTitle: "Configure an AI Gateway provider first to enable Workers AI",
+    columns: ["Model", "Provider", "Type", "API Key", "Actions"],
+    rowsHtml: providers.map((p) => `<tr><td class="v8-mono"><strong>${escapeHtml(p.defaultModel)}</strong></td><td>${escapeHtml(p.name)}</td><td><span class="v8-badge v8-badge-info">${escapeHtml(p.provider)}</span></td><td><span class="v8-badge ${p.hasApiKey ? "v8-badge-success" : "v8-badge-neutral"}">${p.hasApiKey ? "Encrypted" : "None"}</span></td><td class="flex gap-2"><button type="button" onclick="editWai('${escapeHtml(p.id)}','${escapeHtml(p.defaultModel)}')" class="v8-btn v8-btn-sm">Edit</button><button type="button" onclick="delWai('${escapeHtml(p.id)}')" class="v8-btn v8-btn-danger v8-btn-sm">Delete</button></td></tr>`).join(""),
+    emptyTitle: "No Workers AI models configured yet",
     hostname,
   });
 }
 
 export function renderBrowserAutomationPage(jobs: BrowserJobRecord[], hostname?: string): string {
   const formHtml = `<section class="v8-card mb-5"><div class="v8-card-header"><h2 class="v8-card-title">${icon("plus", 15)}Queue Browser Job</h2></div><div class="v8-card-body"><div class="v8-grid v8-grid-3" style="align-items:end;"><input id="bUrl" class="v8-input v8-mono" placeholder="https://example.com"><select id="bAct" class="v8-select"><option value="screenshot">screenshot</option><option value="pdf">pdf</option><option value="scrape">scrape</option></select><button type="button" onclick="addB()" class="v8-btn v8-btn-primary">Queue Job</button></div></div></section>`;
-  const scripts = `<script>async function addB(){const url=document.getElementById('bUrl').value.trim(),action=document.getElementById('bAct').value;if(!url)return alert('URL required');const r=await fetch('/admin/api/browser',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url,action})});const d=await r.json();if(d.success)location.reload();else alert(d.error);}</script>`;
+  const scripts = `<script>
+    async function addB(){const url=document.getElementById('bUrl').value.trim(),action=document.getElementById('bAct').value;if(!url)return alert('URL required');const r=await fetch('/admin/api/browser',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url,action})});const d=await r.json();if(d.success)location.reload();else alert(d.error);}
+    async function delB(id){if(!confirm('Delete browser job?'))return;const r=await fetch('/admin/api/browser/'+id,{method:'DELETE'});const d=await r.json();if(d.success)location.reload();else alert(d.error);}
+  </script>`;
   return renderSimpleTablePage({
     title: "Browser Automation",
     desc: "Optional headless browser job queue (Playwright / CDP) for screenshots, PDFs, and scraping.",
@@ -479,8 +519,8 @@ export function renderBrowserAutomationPage(jobs: BrowserJobRecord[], hostname?:
     section: "AI & Automation",
     extraTopHtml: formHtml,
     scripts,
-    columns: ["URL", "Action", "Status", "Created"],
-    rowsHtml: jobs.map((j) => `<tr><td class="v8-mono text-sm">${escapeHtml(j.url)}</td><td><span class="v8-badge v8-badge-info">${escapeHtml(j.action)}</span></td><td><span class="v8-badge v8-badge-neutral">${escapeHtml(j.status)}</span></td><td class="text-xs text-muted">${escapeHtml(j.createdAt.slice(0, 19).replace("T", " "))}</td></tr>`).join(""),
+    columns: ["URL", "Action", "Status", "Created", "Actions"],
+    rowsHtml: jobs.map((j) => `<tr><td class="v8-mono text-sm">${escapeHtml(j.url)}</td><td><span class="v8-badge v8-badge-info">${escapeHtml(j.action)}</span></td><td><span class="v8-badge v8-badge-neutral">${escapeHtml(j.status)}</span></td><td class="text-xs text-muted">${escapeHtml(j.createdAt.slice(0, 19).replace("T", " "))}</td><td><button type="button" onclick="delB('${escapeHtml(j.id)}')" class="v8-btn v8-btn-danger v8-btn-sm">Delete</button></td></tr>`).join(""),
     emptyTitle: "No browser automation jobs queued yet",
     hostname,
   });
