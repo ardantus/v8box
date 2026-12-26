@@ -136,52 +136,91 @@ export function renderServiceCatalogPage(hostname?: string): string {
   });
 }
 
-export function renderCloudflareIntegrationPage(hostname?: string): string {
-  const modules = [
-    { name: "Account Connection", desc: "Connect a Cloudflare account for optional hybrid edge capabilities.", icon: "cloud" },
-    { name: "DNS Management", desc: "Sync wildcard and project subdomains with Cloudflare DNS zones.", icon: "globe" },
-    { name: "Tunnel Management", desc: "Expose local or on-premise V8Box instances securely via Cloudflare Tunnel.", icon: "shield" },
-    { name: "CDN & Proxy", desc: "Configure edge caching and proxy rules in front of V8Box Pages.", icon: "layers" },
-    { name: "Cache Purge", desc: "Purge edge cache automatically on Pages deployments.", icon: "refresh" },
-    { name: "External R2 & D1", desc: "Optional sync or deployment targets for Cloudflare R2 and D1.", icon: "database" },
-  ];
-
-  const cards = modules.map((m) => `
-    <div class="v8-card">
-      <div class="v8-card-body">
-        <div class="flex items-center justify-between gap-2 mb-3">
-          <span class="flex items-center gap-2">${icon(m.icon, 16)}<strong>${escapeHtml(m.name)}</strong></span>
-          <span class="v8-badge v8-badge-neutral">Planned</span>
-        </div>
-        <p class="text-sm text-muted" style="margin:0;">${escapeHtml(m.desc)}</p>
-      </div>
-    </div>
-  `).join("");
-
+export function renderCloudflareIntegrationPage(
+  hostname?: string,
+  cfConfig?: { enabled: boolean; mode: string; accountId?: string; zoneId?: string; hasToken: boolean },
+  workerdStatus?: string,
+): string {
+  const cfg = cfConfig || { enabled: false, mode: "standalone-local", hasToken: false };
   const content = `
     <div class="v8-page-header">
       <div>
-        <h1 class="v8-page-title">Cloudflare Integration</h1>
-        <p class="v8-page-desc">Presentation preview for future hybrid Cloudflare DNS, Tunnel, and Edge integrations.</p>
+        <h1 class="v8-page-title">Cloudflare Integration & Workerd Runtime</h1>
+        <p class="v8-page-desc">Configure optional Cloudflare API integration and inspect Workerd runtime status.</p>
       </div>
-      <span class="v8-badge v8-badge-neutral">Planned · Read-Only Preview</span>
+      <div class="flex gap-2">
+        <span class="v8-badge ${cfg.enabled ? "v8-badge-success" : "v8-badge-neutral"}">CF: ${escapeHtml(cfg.mode)}</span>
+        <span class="v8-badge v8-badge-info">Workerd: ${escapeHtml(workerdStatus || "checked via API")}</span>
+      </div>
     </div>
 
-    <div class="v8-alert v8-alert-info mb-5">
-      ${icon("alert-circle", 16)}
-      <span>This module is planned for a future release. No Cloudflare API tokens are requested and no external API calls are made.</span>
-    </div>
+    <div class="v8-grid v8-grid-2 mb-5">
+      <section class="v8-card">
+        <div class="v8-card-header"><h2 class="v8-card-title">${icon("cloud", 15)}Cloudflare Deployment Mode</h2></div>
+        <div class="v8-card-body">
+          <div class="v8-field">
+            <label class="v8-label">Mode</label>
+            <select id="cfMode" class="v8-select">
+              <option value="standalone-local" ${cfg.mode === "standalone-local" ? "selected" : ""}>Standalone Local (No Cloudflare)</option>
+              <option value="local-with-cloudflare" ${cfg.mode === "local-with-cloudflare" ? "selected" : ""}>Local + Cloudflare DNS/CDN/Tunnel</option>
+              <option value="cloudflare-native" ${cfg.mode === "cloudflare-native" ? "selected" : ""}>Cloudflare-Native Deploy Target</option>
+            </select>
+          </div>
+          <div class="v8-field"><label class="v8-label">Account ID (optional)</label><input id="cfAccountId" class="v8-input v8-mono" value="${escapeHtml(cfg.accountId || "")}" placeholder="e.g. 023e105f4ecef8ad9ca31a8372d0c353"></div>
+          <div class="v8-field"><label class="v8-label">Zone ID (optional)</label><input id="cfZoneId" class="v8-input v8-mono" value="${escapeHtml(cfg.zoneId || "")}" placeholder="e.g. 9a7806061c88ada191ed06f989cc3dac"></div>
+          <button type="button" onclick="saveCfConfig()" class="v8-btn v8-btn-primary">${icon("save", 14)}Save Configuration</button>
+          <div id="cfMsg" class="mt-3"></div>
+        </div>
+      </section>
 
-    <div class="v8-grid v8-grid-3">
-      ${cards}
+      <section class="v8-card">
+        <div class="v8-card-header"><h2 class="v8-card-title">${icon("shield", 15)}Verify Cloudflare API Token</h2></div>
+        <div class="v8-card-body">
+          <p class="text-sm text-muted mb-3">Test a scoped Cloudflare API token against Cloudflare's verify endpoint. Tokens are never logged or exposed in UI responses.</p>
+          <div class="v8-field"><label class="v8-label">API Token (for verification)</label><input id="cfToken" type="password" class="v8-input v8-mono" placeholder="Paste scoped Cloudflare API token"></div>
+          <button type="button" onclick="verifyCfToken()" class="v8-btn v8-btn-secondary">${icon("check", 14)}Verify Token</button>
+          <div id="cfVerifyMsg" class="mt-3"></div>
+        </div>
+      </section>
     </div>
   `;
+
+  const scripts = `<script>
+    async function saveCfConfig() {
+      const mode = document.getElementById('cfMode').value;
+      const accountId = document.getElementById('cfAccountId').value.trim();
+      const zoneId = document.getElementById('cfZoneId').value.trim();
+      const res = await fetch('/admin/api/cloudflare/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: mode !== 'standalone-local', mode, accountId, zoneId })
+      });
+      const data = await res.json();
+      document.getElementById('cfMsg').innerHTML = data.success
+        ? '<div class="v8-alert v8-alert-success">Configuration saved.</div>'
+        : '<div class="v8-alert v8-alert-error">' + data.error + '</div>';
+    }
+    async function verifyCfToken() {
+      const token = document.getElementById('cfToken').value.trim();
+      if (!token) return alert('Enter a token to verify');
+      const res = await fetch('/admin/api/cloudflare/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token })
+      });
+      const data = await res.json();
+      document.getElementById('cfVerifyMsg').innerHTML = data.success
+        ? '<div class="v8-alert v8-alert-success">Token valid (' + (data.data?.status || 'active') + ')</div>'
+        : '<div class="v8-alert v8-alert-error">' + (data.error || 'Verification failed') + '</div>';
+    }
+  </script>`;
 
   return renderAppShell({
     title: "Cloudflare Integration",
     activeNav: "cloudflare",
     breadcrumbs: [{ label: "V8Box", href: "/admin" }, { label: "Networking" }, { label: "Cloudflare Integration" }],
     content,
+    scripts,
     hostname,
   });
 }

@@ -60,6 +60,11 @@ import {
     AiGatewayRegistry,
     BrowserJobRegistry,
 } from "./core/advanced.ts";
+import { UserStore } from "./core/users.ts";
+import type { UserRole } from "./core/users.ts";
+import { CloudflareIntegrationManager } from "./core/cloudflare.ts";
+import type { DeploymentMode } from "./core/cloudflare.ts";
+import { WorkerdRuntimeManager } from "./core/runtime.ts";
 import {
     renderProjectsPage,
     renderCronPage,
@@ -79,6 +84,7 @@ import {
     renderAiGatewayPage,
     renderWorkersAiPage,
     renderBrowserAutomationPage,
+    renderUsersPage,
 } from "./ui/platform-pages.ts";
 
 // ============================================================================
@@ -495,6 +501,9 @@ const containerRegistry = new ContainerRegistry("./storage/containers.json");
 const vectorStore = new VectorStore("./storage/vectors.json");
 const aiGatewayRegistry = new AiGatewayRegistry("./storage/ai-gateway.json");
 const browserJobRegistry = new BrowserJobRegistry("./storage/browser-jobs.json");
+const userStore = new UserStore("./storage/users.json", config.adminPassword);
+const cfManager = new CloudflareIntegrationManager("./storage/cloudflare.json");
+const workerdManager = new WorkerdRuntimeManager();
 
 // Admin authentication middleware (M01: real sessions, rate limiting, bearer tokens)
 async function adminAuth(c: Context, next: Next) {
@@ -532,10 +541,15 @@ async function adminAuth(c: Context, next: Next) {
         }
 
         const body = await c.req.parseBody();
+        const username = String(body.username || "admin").trim();
         const password = String(body.password || "");
-        if (verifyPassword(password, adminPasswordHash)) {
+        const authedUser = userStore.authenticate(username, password) ||
+            (username === "admin" && verifyPassword(password, adminPasswordHash)
+                ? { username: "admin", role: "owner" as UserRole }
+                : null);
+        if (authedUser) {
             loginRateLimiter.reset(clientIp);
-            const created = sessionStore.create("admin");
+            const created = sessionStore.create(authedUser.username);
             const isHttps = (c.req.header("x-forwarded-proto") || "").includes("https");
             setCookie(c, "admin_session", created.id, {
                 httpOnly: true,
@@ -544,13 +558,13 @@ async function adminAuth(c: Context, next: Next) {
                 maxAge: 86400,
                 path: "/",
             });
-            auditLogger.record({ actor: "admin", action: "auth.login", resource: "/admin/login", status: "success", ip: clientIp });
+            auditLogger.record({ actor: authedUser.username, action: "auth.login", resource: "/admin/login", status: "success", ip: clientIp });
             return c.redirect("/admin");
         }
 
         loginRateLimiter.recordFailure(clientIp);
-        auditLogger.record({ actor: "anonymous", action: "auth.login", resource: "/admin/login", status: "denied", ip: clientIp });
-        return c.html(getLoginPage("Invalid password"), 401);
+        auditLogger.record({ actor: username || "anonymous", action: "auth.login", resource: "/admin/login", status: "denied", ip: clientIp });
+        return c.html(getLoginPage("Invalid username or password"), 401);
     }
 
     // 4. Reject unauthenticated requests
@@ -780,9 +794,97 @@ app.get("/admin/catalog", adminAuth, (c) => {
     return c.html(renderServiceCatalogPage(c.get("hostname") || ""));
 });
 
-// Cloudflare Integration Preview (Read-only, Planned)
-app.get("/admin/cloudflare", adminAuth, (c) => {
-    return c.html(renderCloudflareIntegrationPage(c.get("hostname") || ""));
+// Cloudflare Integration & Workerd Runtime UI
+app.get("/admin/cloudflare", adminAuth, async (c) => {
+    const health = await workerdManager.health();
+    return c.html(renderCloudflareIntegrationPage(c.get("hostname") || "", cfManager.getSafeConfig(), health.status));
+});
+
+app.get("/admin/users", adminAuth, (c) => c.html(renderUsersPage(userStore.list(), c.get("hostname") || "")));
+
+app.post("/admin/api/users", adminAuth, async (c) => {
+    try {
+        const p = await parseRequestPayload(c);
+        const user = userStore.create({
+            username: String(p.username || ""),
+            password: String(p.password || ""),
+            role: (String(p.role || "developer") as UserRole),
+            workspaceId: p.workspaceId ? String(p.workspaceId) : "default",
+        });
+        auditLogger.record({ actor: String(c.get("actor") || "admin"), action: "user.create", resource: user.username, status: "success" });
+        return c.json<ApiResponse>({ success: true, data: { user } }, 201);
+    } catch (e) {
+        return c.json<ApiResponse>({ success: false, error: String(e) }, 400);
+    }
+});
+
+app.delete("/admin/api/users/:id", adminAuth, (c) => {
+    const ok = userStore.delete(c.req.param("id"));
+    if (!ok) return c.json<ApiResponse>({ success: false, error: "Cannot delete user" }, 400);
+    return c.json<ApiResponse>({ success: true });
+});
+
+app.get("/admin/api/workerd/health", adminAuth, async (c) => {
+    return c.json<ApiResponse>({ success: true, data: await workerdManager.health() });
+});
+
+app.post("/admin/api/cloudflare/config", adminAuth, async (c) => {
+    const p = await parseRequestPayload(c);
+    const updated = cfManager.configure({
+        enabled: Boolean(p.enabled),
+        mode: (String(p.mode || "standalone-local") as DeploymentMode),
+        accountId: p.accountId ? String(p.accountId) : undefined,
+        zoneId: p.zoneId ? String(p.zoneId) : undefined,
+    });
+    return c.json<ApiResponse>({ success: true, data: updated });
+});
+
+app.post("/admin/api/cloudflare/verify", adminAuth, async (c) => {
+    const p = await parseRequestPayload(c);
+    const res = await cfManager.verifyToken(String(p.token || ""));
+    if (!res.ok) return c.json<ApiResponse>({ success: false, error: res.error }, 400);
+    return c.json<ApiResponse>({ success: true, data: { status: res.status } });
+});
+
+// M18 Interactive APIs
+app.post("/admin/api/workflows", adminAuth, async (c) => {
+    const p = await parseRequestPayload(c);
+    const run = await workflowEngine.execute(String(p.name || "workflow"), [
+        { name: "init", run: () => ({ ok: true }) },
+        { name: "complete", run: () => ({ timestamp: new Date().toISOString() }) },
+    ]);
+    return c.json<ApiResponse>({ success: true, data: { run } }, 201);
+});
+
+app.post("/admin/api/containers", adminAuth, async (c) => {
+    const p = await parseRequestPayload(c);
+    const rec = containerRegistry.register(String(p.name || ""), String(p.image || ""), Number(p.port || 8080));
+    return c.json<ApiResponse>({ success: true, data: { container: rec } }, 201);
+});
+
+app.post("/admin/api/vector", adminAuth, async (c) => {
+    const p = await parseRequestPayload(c);
+    if (!Array.isArray(p.values)) return c.json<ApiResponse>({ success: false, error: "values must be number[]" }, 400);
+    vectorStore.upsert(String(p.namespace || "default"), String(p.id || ""), p.values.map(Number));
+    return c.json<ApiResponse>({ success: true }, 201);
+});
+
+app.post("/admin/api/ai-gateway", adminAuth, async (c) => {
+    const p = await parseRequestPayload(c);
+    const rec = aiGatewayRegistry.addProvider({
+        name: String(p.name || "Ollama"),
+        provider: "ollama",
+        endpoint: String(p.endpoint || "http://localhost:11434"),
+        defaultModel: String(p.defaultModel || "llama3.2"),
+        enabled: true,
+    });
+    return c.json<ApiResponse>({ success: true, data: { provider: rec } }, 201);
+});
+
+app.post("/admin/api/browser", adminAuth, async (c) => {
+    const p = await parseRequestPayload(c);
+    const rec = browserJobRegistry.enqueue(String(p.url || ""), (String(p.action || "screenshot") as "screenshot" | "pdf" | "scrape"));
+    return c.json<ApiResponse>({ success: true, data: { job: rec } }, 201);
 });
 
 // Active Platform UI Routes (M02-M17)

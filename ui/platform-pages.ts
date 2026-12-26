@@ -8,6 +8,7 @@ import type { BackupManifest } from "../core/backup.ts";
 import type { AuditEvent } from "../core/security.ts";
 import type { TelemetryEvent } from "../core/observability.ts";
 import type { WorkflowRunRecord, ContainerWorkload, AiProviderConfig, BrowserJobRecord } from "../core/advanced.ts";
+import type { SafeUserRecord } from "../core/users.ts";
 
 export function renderProjectsPage(projects: ProjectRecord[], hostname?: string): string {
   const rows = projects.length === 0
@@ -241,12 +242,61 @@ export function renderBackupsPage(backups: BackupManifest[], hostname?: string):
   });
 }
 
+export function renderUsersPage(users: SafeUserRecord[], hostname?: string): string {
+  const formHtml = `<section class="v8-card mb-5">
+    <div class="v8-card-header"><h2 class="v8-card-title">${icon("plus", 15)}Create User</h2></div>
+    <div class="v8-card-body">
+      <div class="v8-grid v8-grid-4" style="align-items:end;">
+        <div class="v8-field" style="margin-bottom:0;"><label class="v8-label">Username</label><input id="uName" class="v8-input" placeholder="developer1"></div>
+        <div class="v8-field" style="margin-bottom:0;"><label class="v8-label">Password</label><input id="uPass" type="password" class="v8-input" placeholder="min 4 chars"></div>
+        <div class="v8-field" style="margin-bottom:0;"><label class="v8-label">Role</label><select id="uRole" class="v8-select"><option value="developer">developer</option><option value="admin">admin</option><option value="viewer">viewer</option><option value="owner">owner</option></select></div>
+        <div><button type="button" onclick="createUser()" class="v8-btn v8-btn-primary" style="width:100%;">${icon("plus", 14)}Add User</button></div>
+      </div>
+    </div>
+  </section>`;
+
+  const scripts = `<script>
+    async function createUser() {
+      const username = document.getElementById('uName').value.trim();
+      const password = document.getElementById('uPass').value;
+      const role = document.getElementById('uRole').value;
+      if (!username || !password) return alert('Username and password are required');
+      const res = await fetch('/admin/api/users', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, password, role }) });
+      const data = await res.json();
+      if (data.success) location.reload(); else alert(data.error);
+    }
+    async function deleteUser(id) {
+      if (!confirm('Delete this user?')) return;
+      const res = await fetch('/admin/api/users/' + id, { method: 'DELETE' });
+      const data = await res.json();
+      if (data.success) location.reload(); else alert(data.error);
+    }
+  </script>`;
+
+  return renderSimpleTablePage({
+    title: "Users & Access (M19)",
+    desc: "Multi-user authentication (username + scrypt password) and RBAC workspace isolation.",
+    activeNav: "users",
+    section: "Security",
+    extraTopHtml: formHtml,
+    scripts,
+    columns: ["Username", "Role", "Workspace", "Created", "Actions"],
+    rowsHtml: users.map((u) => `<tr><td class="v8-mono"><strong>${escapeHtml(u.username)}</strong></td><td><span class="v8-badge v8-badge-info">${escapeHtml(u.role)}</span></td><td class="v8-mono text-xs">${escapeHtml(u.workspaceId)}</td><td class="text-xs text-muted">${escapeHtml(u.createdAt.slice(0, 16).replace("T", " "))}</td><td>${u.username === "admin" ? '<span class="text-xs text-muted">Primary</span>' : `<button type="button" onclick="deleteUser('${escapeHtml(u.id)}')" class="v8-btn v8-btn-danger v8-btn-sm">Delete</button>`}</td></tr>`).join(""),
+    emptyTitle: "No users found",
+    hostname,
+  });
+}
+
 export function renderWorkflowsPage(runs: WorkflowRunRecord[], hostname?: string): string {
+  const formHtml = `<section class="v8-card mb-5"><div class="v8-card-header"><h2 class="v8-card-title">${icon("play", 15)}Trigger Workflow</h2></div><div class="v8-card-body"><div class="flex gap-2"><input id="wfName" class="v8-input" placeholder="my-workflow"><button type="button" onclick="runWf()" class="v8-btn v8-btn-primary">Run Workflow</button></div></div></section>`;
+  const scripts = `<script>async function runWf(){const name=document.getElementById('wfName').value.trim()||'sample-workflow';const r=await fetch('/admin/api/workflows',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name})});const d=await r.json();if(d.success)location.reload();else alert(d.error);}</script>`;
   return renderSimpleTablePage({
     title: "Workflows",
     desc: "Durable multi-step execution pipelines with persisted step outputs.",
     activeNav: "workflows",
     section: "Compute",
+    extraTopHtml: formHtml,
+    scripts,
     columns: ["Workflow", "Steps", "Status", "Updated"],
     rowsHtml: runs.map((r) => `<tr><td class="v8-mono"><strong>${escapeHtml(r.name)}</strong></td><td>${r.steps.length} steps</td><td><span class="v8-badge ${r.status === "completed" ? "v8-badge-success" : "v8-badge-info"}">${escapeHtml(r.status)}</span></td><td class="text-xs text-muted">${escapeHtml(r.updatedAt.slice(0, 19).replace("T", " "))}</td></tr>`).join(""),
     emptyTitle: "No workflow runs recorded yet",
@@ -255,11 +305,15 @@ export function renderWorkflowsPage(runs: WorkflowRunRecord[], hostname?: string
 }
 
 export function renderContainersPage(items: ContainerWorkload[], hostname?: string): string {
+  const formHtml = `<section class="v8-card mb-5"><div class="v8-card-header"><h2 class="v8-card-title">${icon("plus", 15)}Register Container</h2></div><div class="v8-card-body"><div class="v8-grid v8-grid-4" style="align-items:end;"><input id="cName" class="v8-input" placeholder="name"><input id="cImg" class="v8-input v8-mono" placeholder="nginx:alpine"><input id="cPort" type="number" class="v8-input" value="8080"><button type="button" onclick="addC()" class="v8-btn v8-btn-primary">Register</button></div></div></section>`;
+  const scripts = `<script>async function addC(){const name=document.getElementById('cName').value.trim(),image=document.getElementById('cImg').value.trim(),port=Number(document.getElementById('cPort').value||8080);if(!name||!image)return alert('Name & image required');const r=await fetch('/admin/api/containers',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name,image,port})});const d=await r.json();if(d.success)location.reload();else alert(d.error);}</script>`;
   return renderSimpleTablePage({
     title: "Containers",
     desc: "Optional container workload definitions for sidecars and long-running services.",
     activeNav: "containers",
     section: "Compute",
+    extraTopHtml: formHtml,
+    scripts,
     columns: ["Name", "Image", "Port", "Status"],
     rowsHtml: items.map((c) => `<tr><td><strong>${escapeHtml(c.name)}</strong></td><td class="v8-mono text-sm">${escapeHtml(c.image)}</td><td class="v8-mono">${c.port}</td><td><span class="v8-badge v8-badge-neutral">${escapeHtml(c.status)}</span></td></tr>`).join(""),
     emptyTitle: "No container workloads registered yet",
@@ -268,11 +322,15 @@ export function renderContainersPage(items: ContainerWorkload[], hostname?: stri
 }
 
 export function renderVectorPage(namespaces: Array<{ namespace: string; count: number }>, hostname?: string): string {
+  const formHtml = `<section class="v8-card mb-5"><div class="v8-card-header"><h2 class="v8-card-title">${icon("plus", 15)}Upsert Vector</h2></div><div class="v8-card-body"><div class="v8-grid v8-grid-4" style="align-items:end;"><input id="vNs" class="v8-input" placeholder="namespace (docs)"><input id="vId" class="v8-input" placeholder="id (doc-1)"><input id="vVals" class="v8-input v8-mono" placeholder="[1, 0, 0]"><button type="button" onclick="addV()" class="v8-btn v8-btn-primary">Upsert</button></div></div></section>`;
+  const scripts = `<script>async function addV(){const namespace=document.getElementById('vNs').value.trim(),id=document.getElementById('vId').value.trim();let values;try{values=JSON.parse(document.getElementById('vVals').value);}catch{return alert('Invalid JSON array');}const r=await fetch('/admin/api/vector',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({namespace,id,values})});const d=await r.json();if(d.success)location.reload();else alert(d.error);}</script>`;
   return renderSimpleTablePage({
     title: "Vector Database",
     desc: "Local cosine-similarity vector index for RAG and semantic search.",
     activeNav: "vector",
     section: "Storage & Databases",
+    extraTopHtml: formHtml,
+    scripts,
     columns: ["Namespace", "Vectors", "Metric"],
     rowsHtml: namespaces.map((n) => `<tr><td class="v8-mono"><strong>${escapeHtml(n.namespace)}</strong></td><td>${n.count}</td><td>Cosine Similarity</td></tr>`).join(""),
     emptyTitle: "No vector namespaces indexed yet",
@@ -281,11 +339,15 @@ export function renderVectorPage(namespaces: Array<{ namespace: string; count: n
 }
 
 export function renderAiGatewayPage(providers: AiProviderConfig[], hostname?: string): string {
+  const formHtml = `<section class="v8-card mb-5"><div class="v8-card-header"><h2 class="v8-card-title">${icon("plus", 15)}Add AI Provider</h2></div><div class="v8-card-body"><div class="v8-grid v8-grid-4" style="align-items:end;"><input id="aiName" class="v8-input" placeholder="Local Ollama"><input id="aiEnd" class="v8-input v8-mono" placeholder="http://localhost:11434"><input id="aiMod" class="v8-input v8-mono" placeholder="llama3.2"><button type="button" onclick="addAi()" class="v8-btn v8-btn-primary">Add Provider</button></div></div></section>`;
+  const scripts = `<script>async function addAi(){const name=document.getElementById('aiName').value.trim(),endpoint=document.getElementById('aiEnd').value.trim(),defaultModel=document.getElementById('aiMod').value.trim();if(!name||!endpoint)return alert('Name & endpoint required');const r=await fetch('/admin/api/ai-gateway',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name,provider:'ollama',endpoint,defaultModel:defaultModel||'llama3.2',enabled:true})});const d=await r.json();if(d.success)location.reload();else alert(d.error);}</script>`;
   return renderSimpleTablePage({
     title: "AI Gateway",
     desc: "Configure local Ollama, llama.cpp, or OpenAI-compatible LLM endpoints.",
     activeNav: "ai-gateway",
     section: "AI & Automation",
+    extraTopHtml: formHtml,
+    scripts,
     columns: ["Name", "Provider", "Endpoint", "Default Model", "Status"],
     rowsHtml: providers.map((p) => `<tr><td><strong>${escapeHtml(p.name)}</strong></td><td><span class="v8-badge v8-badge-info">${escapeHtml(p.provider)}</span></td><td class="v8-mono text-sm">${escapeHtml(p.endpoint)}</td><td class="v8-mono text-sm">${escapeHtml(p.defaultModel)}</td><td><span class="v8-badge ${p.enabled ? "v8-badge-success" : "v8-badge-neutral"}">${p.enabled ? "Enabled" : "Disabled"}</span></td></tr>`).join(""),
     emptyTitle: "No AI providers configured yet",
@@ -307,11 +369,15 @@ export function renderWorkersAiPage(providers: AiProviderConfig[], hostname?: st
 }
 
 export function renderBrowserAutomationPage(jobs: BrowserJobRecord[], hostname?: string): string {
+  const formHtml = `<section class="v8-card mb-5"><div class="v8-card-header"><h2 class="v8-card-title">${icon("plus", 15)}Queue Browser Job</h2></div><div class="v8-card-body"><div class="v8-grid v8-grid-3" style="align-items:end;"><input id="bUrl" class="v8-input v8-mono" placeholder="https://example.com"><select id="bAct" class="v8-select"><option value="screenshot">screenshot</option><option value="pdf">pdf</option><option value="scrape">scrape</option></select><button type="button" onclick="addB()" class="v8-btn v8-btn-primary">Queue Job</button></div></div></section>`;
+  const scripts = `<script>async function addB(){const url=document.getElementById('bUrl').value.trim(),action=document.getElementById('bAct').value;if(!url)return alert('URL required');const r=await fetch('/admin/api/browser',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url,action})});const d=await r.json();if(d.success)location.reload();else alert(d.error);}</script>`;
   return renderSimpleTablePage({
     title: "Browser Automation",
     desc: "Optional headless browser job queue (Playwright / CDP) for screenshots, PDFs, and scraping.",
     activeNav: "browser-auto",
     section: "AI & Automation",
+    extraTopHtml: formHtml,
+    scripts,
     columns: ["URL", "Action", "Status", "Created"],
     rowsHtml: jobs.map((j) => `<tr><td class="v8-mono text-sm">${escapeHtml(j.url)}</td><td><span class="v8-badge v8-badge-info">${escapeHtml(j.action)}</span></td><td><span class="v8-badge v8-badge-neutral">${escapeHtml(j.status)}</span></td><td class="text-xs text-muted">${escapeHtml(j.createdAt.slice(0, 19).replace("T", " "))}</td></tr>`).join(""),
     emptyTitle: "No browser automation jobs queued yet",

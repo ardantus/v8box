@@ -77,6 +77,7 @@ const NAV_GROUPS: NavGroup[] = [
   {
     title: "Security",
     items: [
+      { id: "users", label: "Users & Access", icon: "user", href: "/admin/users" },
       { id: "api-tokens", label: "API Tokens", icon: "lock", href: "/admin/tokens" },
       { id: "secrets", label: "Secrets", icon: "shield", href: "/admin/secrets" },
       { id: "audit-logs", label: "Audit Logs", icon: "terminal", href: "/admin/audit" },

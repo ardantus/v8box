@@ -2,7 +2,7 @@
 
 **Last Updated:** 2026-12-26  
 **Branch:** `feat/v8box-ui-redesign`  
-**Automated Tests:** `25/25 PASS` (`node --test tests/*.test.ts`)
+**Automated Tests:** `26/26 PASS` (`node --test tests/*.test.ts`)
 
 ---
 
@@ -32,7 +32,9 @@
 - [x] **M15 — Optional Cloudflare Integration (`core/cloudflare.ts`):** Standalone-first config & safe token verification, `/admin/cloudflare`.
 - [x] **M16 — Developer CLI (`cli.ts`):** `login`, `logout`, `init`, `doctor`, `project list/create`, `--json`.
 - [x] **M17 — Backup & Restore (`core/backup.ts`):** SHA-256 manifest backup, integrity verification, isolated restore, `/admin/backups`.
-- [x] **M18 — Optional Advanced Services (`core/advanced.ts`):** Workflows (`/admin/workflows`), Containers (`/admin/containers`), Vector Database (`/admin/vector`), AI Gateway (`/admin/ai-gateway`), Workers AI (`/admin/workers-ai`), Browser Automation (`/admin/browser`).
+- [x] **M18 — Optional Advanced Services (`core/advanced.ts`):** Workflows (`/admin/workflows`), Containers (`/admin/containers`), Vector Database (`/admin/vector`), AI Gateway (`/admin/ai-gateway`), Workers AI (`/admin/workers-ai`), Browser Automation (`/admin/browser`) — lengkap dengan form interaktif di UI & API.
+- [x] **M19 — Multi-user & Tenant Isolation (`core/users.ts`):** Login `username` + `password` (`scrypt`), RBAC (`owner`/`admin`/`developer`/`viewer`), workspace isolation, UI `/admin/users` & API `/admin/api/users`.
+- [x] **Cloudflare API & Workerd Health UI:** Form konfigurasi & verifikasi token Cloudflare API di `/admin/cloudflare` (`/admin/api/cloudflare/config`, `/admin/api/cloudflare/verify`) serta `/admin/api/workerd/health`.
 - [x] **M22 — Private Edition Validation:** 25/25 automated tests passing + live Docker stack (`v8box-server`, `v8box-caddy`, `v8box-libsql`, `v8box-valkey`, `v8box-seaweedfs`) berjalan & login terverifikasi.
 
 ---
@@ -45,7 +47,6 @@
 - [ ] **Form Create/Edit Interaktif di UI M18:** Halaman `/admin/workflows`, `/admin/containers`, `/admin/vector`, `/admin/ai-gateway`, `/admin/browser`, `/admin/cron`, `/admin/kv`, `/admin/secrets`, `/admin/backups` sudah aktif menampilkan data dari store, namun form tambah/hapus langsung di UI masih bisa diperluas (saat ini baru `Projects`, `Workers`, `Pages`, `Database`, dan `S3` yang punya form CRUD penuh di UI).
 
 ### Ditunda (`DEFERRED` sesuai arahan user)
-- [ ] **M19 — Multi-user & Tenant Isolation (RBAC / Workspaces / OIDC)** — `DEFERRED`
 - [ ] **M20 — Multi-node & High Availability Cluster** — `DEFERRED`
 
 ### Di Luar Scope Private Edition (`OUT_OF_SCOPE`)

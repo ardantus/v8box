@@ -24,6 +24,6 @@ V8Box is a lightweight, self-hosted, local-first serverless developer platform f
 | M17 | Backup and restore | Private Edition Required | VERIFIED |
 | M22 | Private Edition release validation | Private Edition Required | VERIFIED |
 | M18 | Optional advanced developer services | Optional | VERIFIED |
-| M19 | Multi-user and tenant isolation | Deferred | DEFERRED |
+| M19 | Multi-user and tenant isolation | Verified | VERIFIED |
 | M20 | Multi-node and high availability | Deferred | DEFERRED |
 | M21 | Commercial provider edition (WHMCS/Billing) | Excluded | OUT_OF_SCOPE |

@@ -133,9 +133,13 @@ export function renderLoginPage(error?: string, hostname?: string): string {
 
       <form method="POST" action="/admin/login" id="loginForm" onsubmit="handleLoginSubmit()">
         <div class="v8-field">
-          <label for="password" class="v8-label">Administrator Password</label>
+          <label for="username" class="v8-label">Username</label>
+          <input type="text" id="username" name="username" class="v8-input" value="admin" placeholder="admin" required autocomplete="username">
+        </div>
+        <div class="v8-field">
+          <label for="password" class="v8-label">Password</label>
           <div class="v8-pass-wrap">
-            <input type="password" id="password" name="password" class="v8-input" placeholder="Enter admin password" required autocomplete="current-password" autofocus>
+            <input type="password" id="password" name="password" class="v8-input" placeholder="Enter password" required autocomplete="current-password" autofocus>
             <button type="button" class="v8-pass-toggle" onclick="togglePassword()" aria-label="Toggle password visibility" title="Show or hide password">
               <span id="eyeShow">${icon("eye", 16)}</span>
               <span id="eyeHide" style="display:none">${icon("eye-off", 16)}</span>
