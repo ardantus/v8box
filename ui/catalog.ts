@@ -55,7 +55,7 @@ const CATALOG_GROUPS: CatalogGroup[] = [
     services: [
       { name: "Custom Domains & Routes", description: "Custom hostnames, path-based routing, and local/Caddy/Cloudflare TLS modes.", state: "Available", href: "/admin/routes" },
       { name: "Cloudflare Integration", description: "Optional Cloudflare deployment modes, Account/Zone config, and live token verification.", state: "Available", href: "/admin/cloudflare" },
-      { name: "Users & RBAC (M19)", description: "Multi-user username/password authentication, roles, and workspace isolation.", state: "Available", href: "/admin/users" },
+      { name: "Users & RBAC", description: "Multi-user username/password authentication, roles, and workspace isolation.", state: "Available", href: "/admin/users" },
       { name: "Secrets (AES-256-GCM)", description: "Encrypted per-project secrets at rest with UI masking and rotation.", state: "Available", href: "/admin/secrets" },
       { name: "API Tokens & Audit Logs", description: "Scoped SHA-256 bearer tokens, login rate limiting, and redacted audit trail.", state: "Available", href: "/admin/tokens" },
     ],

@@ -355,7 +355,7 @@ export function renderUsersPage(users: SafeUserRecord[], hostname?: string): str
   </script>`;
 
   return renderSimpleTablePage({
-    title: "Users & Access (M19)",
+    title: "Users & Access",
     desc: "Multi-user authentication (username + scrypt password) and RBAC workspace isolation.",
     activeNav: "users",
     section: "Security",
