@@ -386,7 +386,16 @@ export function renderWorkflowsPage(runs: WorkflowRunRecord[], hostname?: string
 }
 
 export function renderContainersPage(items: ContainerWorkload[], hostname?: string): string {
-  const formHtml = `<section class="v8-card mb-5" id="containerFormCard">
+  const formHtml = `<section class="v8-card mb-5">
+    <div class="v8-card-header">
+      <h2 class="v8-card-title">${icon("lock", 15)}SSH Deploy Key (for Private Git SSH: git@github.com:...)</h2>
+      <button type="button" onclick="genSshKey()" class="v8-btn v8-btn-sm">${icon("plus", 13)}Generate / Show Public Key</button>
+    </div>
+    <div class="v8-card-body">
+      <pre id="sshPubOut" class="v8-mono text-xs" style="background:var(--bg-code);color:var(--text-code);padding:10px 12px;border-radius:6px;margin:0;overflow-x:auto;">Click "Generate / Show Public Key", then add it to GitHub/GitLab/Forgejo → Settings → Deploy Keys.</pre>
+    </div>
+  </section>
+  <section class="v8-card mb-5" id="containerFormCard">
     <div class="v8-card-header"><h2 class="v8-card-title" id="cFormTitle">${icon("upload", 15)}Deploy Container (Git Repository or Docker Image)</h2></div>
     <div class="v8-card-body">
       <input type="hidden" id="cEditId" value="">
@@ -409,6 +418,11 @@ export function renderContainersPage(items: ContainerWorkload[], hostname?: stri
   </section>`;
   const scripts = `<script>
     const CONTAINERS_DATA = ${JSON.stringify(items)};
+    async function genSshKey(){
+      const r=await fetch('/admin/api/containers/ssh-key',{method:'POST'});
+      const d=await r.json();
+      document.getElementById('sshPubOut').textContent=d.success?(d.data.publicKey||'No key'):('Error: '+d.error);
+    }
     function toggleCSrc(){const t=document.getElementById('cType').value;document.getElementById('cGitWrap').style.display=t==='git'?'':'none';document.getElementById('cImgWrap').style.display=t==='image'?'':'none';}
     function editC(id){
       const c=CONTAINERS_DATA.find(x=>x.id===id);

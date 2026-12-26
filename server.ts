@@ -880,6 +880,33 @@ app.post("/admin/api/containers", adminAuth, async (c) => {
     return c.json<ApiResponse>({ success: true, data: { container: rec } }, 201);
 });
 
+app.get("/admin/api/containers/ssh-key", adminAuth, async (c) => {
+    const pubPath = "./storage/ssh/id_ed25519.pub";
+    if (!await exists(pubPath)) {
+        return c.json<ApiResponse>({ success: true, data: { exists: false, publicKey: "" } });
+    }
+    const publicKey = (await Deno.readTextFile(pubPath)).trim();
+    return c.json<ApiResponse>({ success: true, data: { exists: true, publicKey } });
+});
+
+app.post("/admin/api/containers/ssh-key", adminAuth, async (c) => {
+    await ensureDir("./storage/ssh");
+    const privPath = "./storage/ssh/id_ed25519";
+    const pubPath = "./storage/ssh/id_ed25519.pub";
+    if (!await exists(privPath)) {
+        const cmd = new Deno.Command("ssh-keygen", {
+            args: ["-t", "ed25519", "-C", "v8box-deploy", "-f", privPath, "-N", ""],
+        });
+        const { code, stderr } = await cmd.output();
+        if (code !== 0) {
+            return c.json<ApiResponse>({ success: false, error: new TextDecoder().decode(stderr) }, 500);
+        }
+        await Deno.chmod(privPath, 0o600);
+    }
+    const publicKey = (await Deno.readTextFile(pubPath)).trim();
+    return c.json<ApiResponse>({ success: true, data: { exists: true, publicKey } });
+});
+
 app.post("/admin/api/containers/:id/deploy", adminAuth, async (c) => {
     const id = c.req.param("id");
     const rec = containerRegistry.get(id);
@@ -891,12 +918,17 @@ app.post("/admin/api/containers/:id/deploy", adminAuth, async (c) => {
         const branch = rec.branch || "main";
         await ensureDir(repoDir);
 
-        // Try native git first; fallback to GitHub/GitLab ZIP archive fetch via JSZip when git binary is absent
+        // Try native git first (with SSH Deploy Key if present); fallback to GitHub archive ZIP
         try {
             const isCloned = await exists(`${repoDir}/.git`);
+            const sshKeyPath = "./storage/ssh/id_ed25519";
+            const env: Record<string, string> = {};
+            if (await exists(sshKeyPath)) {
+                env["GIT_SSH_COMMAND"] = `ssh -i ${sshKeyPath} -o StrictHostKeyChecking=accept-new -o BatchMode=yes`;
+            }
             const cmd = isCloned
-                ? new Deno.Command("git", { args: ["-C", repoDir, "pull", "origin", branch] })
-                : new Deno.Command("git", { args: ["clone", "--depth", "1", "-b", branch, rec.gitUrl, repoDir] });
+                ? new Deno.Command("git", { args: ["-C", repoDir, "pull", "origin", branch], env })
+                : new Deno.Command("git", { args: ["clone", "--depth", "1", "-b", branch, rec.gitUrl, repoDir], env });
             const { code, stdout, stderr } = await cmd.output();
             const log = (new TextDecoder().decode(stdout) + "\n" + new TextDecoder().decode(stderr)).trim();
             if (code === 0) {

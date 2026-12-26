@@ -20,7 +20,8 @@ services:
 
   # V8Box - Main Deno Server
   v8box:
-    image: denoland/deno:alpine-1.40.0
+    build: .
+    image: v8box-deno:local
     container_name: v8box-server
     working_dir: /app
     volumes:
