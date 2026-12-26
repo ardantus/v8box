@@ -9,6 +9,7 @@ import type { AuditEvent } from "../core/security.ts";
 import type { TelemetryEvent } from "../core/observability.ts";
 import type { WorkflowRunRecord, ContainerWorkload, SafeAiProviderConfig, BrowserJobRecord } from "../core/advanced.ts";
 import type { SafeUserRecord } from "../core/users.ts";
+import type { KvItem, DoItem, QueueMsg } from "../core/storage-lite.ts";
 
 export function renderProjectsPage(projects: ProjectRecord[], hostname?: string): string {
   const rows = projects.length === 0
@@ -114,41 +115,65 @@ export function renderCronPage(schedules: CronScheduleRecord[], hostname?: strin
   });
 }
 
-export function renderKvPage(namespaces: string[], hostname?: string): string {
+export function renderKvPage(items: KvItem[], hostname?: string): string {
+  const formHtml = `<section class="v8-card mb-5"><div class="v8-card-header"><h2 class="v8-card-title">${icon("plus", 15)}Put / Update KV Entry</h2></div><div class="v8-card-body"><div class="v8-grid v8-grid-4" style="align-items:end;"><input id="kvNs" class="v8-input v8-mono" placeholder="namespace (sessions)"><input id="kvK" class="v8-input v8-mono" placeholder="key (user:1)"><input id="kvV" class="v8-input" placeholder="value"><button type="button" onclick="putKv()" class="v8-btn v8-btn-primary">Save KV</button></div></div></section>`;
+  const scripts = `<script>
+    async function putKv(){const namespace=document.getElementById('kvNs').value.trim(),key=document.getElementById('kvK').value.trim(),value=document.getElementById('kvV').value;if(!namespace||!key)return alert('Namespace & key required');const r=await fetch('/admin/api/kv',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({namespace,key,value})});const d=await r.json();if(d.success)location.reload();else alert(d.error);}
+    async function editKv(ns,k,cur){const value=prompt('Edit value for '+ns+'/'+k+':',cur);if(value===null)return;const r=await fetch('/admin/api/kv',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({namespace:ns,key:k,value})});const d=await r.json();if(d.success)location.reload();else alert(d.error);}
+    async function delKv(ns,k){if(!confirm('Delete KV '+ns+'/'+k+'?'))return;const r=await fetch('/admin/api/kv/'+encodeURIComponent(ns)+'/'+encodeURIComponent(k),{method:'DELETE'});const d=await r.json();if(d.success)location.reload();else alert(d.error);}
+  </script>`;
   return renderSimpleTablePage({
     title: "KV Storage",
-    desc: "SQLite-backed key-value namespaces with TTL expiration and prefix listing.",
+    desc: "Key-value namespaces with Put / Edit / Delete CRUD and optional TTL.",
     activeNav: "kv",
     section: "Storage & Databases",
-    columns: ["Namespace", "Engine", "Status"],
-    rowsHtml: namespaces.map((n) => `<tr><td class="v8-mono"><strong>${escapeHtml(n)}</strong></td><td>SQLite (Lite)</td><td><span class="v8-badge v8-badge-success">Active</span></td></tr>`).join(""),
-    emptyTitle: "No KV namespaces created yet",
+    extraTopHtml: formHtml,
+    scripts,
+    columns: ["Namespace", "Key", "Value", "Updated", "Actions"],
+    rowsHtml: items.map((i) => `<tr><td class="v8-mono"><strong>${escapeHtml(i.namespace)}</strong></td><td class="v8-mono">${escapeHtml(i.key)}</td><td class="v8-mono text-xs">${escapeHtml(i.value.slice(0, 80))}</td><td class="text-xs text-muted">${escapeHtml(i.updatedAt.slice(0, 16).replace("T", " "))}</td><td class="flex gap-2"><button type="button" onclick='editKv(${JSON.stringify(i.namespace)},${JSON.stringify(i.key)},${JSON.stringify(i.value)})' class="v8-btn v8-btn-sm">Edit</button><button type="button" onclick='delKv(${JSON.stringify(i.namespace)},${JSON.stringify(i.key)})' class="v8-btn v8-btn-danger v8-btn-sm">Delete</button></td></tr>`).join(""),
+    emptyTitle: "No KV entries yet — add one above",
     hostname,
   });
 }
 
-export function renderDurableObjectsPage(objects: Array<{ namespace: string; objectId: string; keys: number }>, hostname?: string): string {
+export function renderDurableObjectsPage(items: DoItem[], hostname?: string): string {
+  const formHtml = `<section class="v8-card mb-5"><div class="v8-card-header"><h2 class="v8-card-title">${icon("plus", 15)}Put / Update Durable Object State</h2></div><div class="v8-card-body"><div class="v8-grid v8-grid-4" style="align-items:end;"><input id="doNs" class="v8-input v8-mono" placeholder="namespace (counter)"><input id="doId" class="v8-input v8-mono" placeholder="objectId (room-1)"><input id="doK" class="v8-input v8-mono" placeholder="key (count)"><input id="doV" class="v8-input" placeholder="value (1)"></div><button type="button" onclick="putDo()" class="v8-btn v8-btn-primary mt-3">Save Object State</button></div></section>`;
+  const scripts = `<script>
+    async function putDo(){const namespace=document.getElementById('doNs').value.trim(),objectId=document.getElementById('doId').value.trim(),key=document.getElementById('doK').value.trim(),value=document.getElementById('doV').value;if(!namespace||!objectId||!key)return alert('All fields required');const r=await fetch('/admin/api/durable-objects',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({namespace,objectId,key,value})});const d=await r.json();if(d.success)location.reload();else alert(d.error);}
+    async function editDo(ns,oid,k,cur){const value=prompt('Edit state '+ns+'/'+oid+'/'+k+':',cur);if(value===null)return;const r=await fetch('/admin/api/durable-objects',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({namespace:ns,objectId:oid,key:k,value})});const d=await r.json();if(d.success)location.reload();else alert(d.error);}
+    async function delDo(ns,oid,k){if(!confirm('Delete state key?'))return;const r=await fetch('/admin/api/durable-objects/'+encodeURIComponent(ns)+'/'+encodeURIComponent(oid)+'/'+encodeURIComponent(k),{method:'DELETE'});const d=await r.json();if(d.success)location.reload();else alert(d.error);}
+  </script>`;
   return renderSimpleTablePage({
     title: "Durable Objects",
-    desc: "SQLite-backed stateful actors with per-object serialized execution and alarms.",
+    desc: "Stateful actor storage with per-object serialized execution and CRUD state management.",
     activeNav: "durable-objects",
     section: "Storage & Databases",
-    columns: ["Namespace", "Object ID", "Stored Keys"],
-    rowsHtml: objects.map((o) => `<tr><td class="v8-mono">${escapeHtml(o.namespace)}</td><td class="v8-mono">${escapeHtml(o.objectId)}</td><td>${o.keys}</td></tr>`).join(""),
-    emptyTitle: "No Durable Object instances stored yet",
+    extraTopHtml: formHtml,
+    scripts,
+    columns: ["Namespace", "Object ID", "Key", "Value", "Actions"],
+    rowsHtml: items.map((o) => `<tr><td class="v8-mono">${escapeHtml(o.namespace)}</td><td class="v8-mono"><strong>${escapeHtml(o.objectId)}</strong></td><td class="v8-mono">${escapeHtml(o.key)}</td><td class="v8-mono text-xs">${escapeHtml(o.value.slice(0, 60))}</td><td class="flex gap-2"><button type="button" onclick='editDo(${JSON.stringify(o.namespace)},${JSON.stringify(o.objectId)},${JSON.stringify(o.key)},${JSON.stringify(o.value)})' class="v8-btn v8-btn-sm">Edit</button><button type="button" onclick='delDo(${JSON.stringify(o.namespace)},${JSON.stringify(o.objectId)},${JSON.stringify(o.key)})' class="v8-btn v8-btn-danger v8-btn-sm">Delete</button></td></tr>`).join(""),
+    emptyTitle: "No Durable Object state stored yet — add one above",
     hostname,
   });
 }
 
-export function renderQueuesPage(stats: Array<{ name: string; pending: number; leased: number; acked: number; dlq: number }>, hostname?: string): string {
+export function renderQueuesPage(msgs: QueueMsg[], hostname?: string): string {
+  const formHtml = `<section class="v8-card mb-5"><div class="v8-card-header"><h2 class="v8-card-title">${icon("plus", 15)}Enqueue Message</h2></div><div class="v8-card-body"><div class="v8-grid v8-grid-3" style="align-items:end;"><input id="qName" class="v8-input v8-mono" value="default" placeholder="queue name"><input id="qBody" class="v8-input v8-mono" placeholder='{"job":"send-email"}'><button type="button" onclick="enq()" class="v8-btn v8-btn-primary">Enqueue</button></div></div></section>`;
+  const scripts = `<script>
+    async function enq(){const queue=document.getElementById('qName').value.trim(),body=document.getElementById('qBody').value.trim();if(!queue||!body)return alert('Queue & body required');const r=await fetch('/admin/api/queues',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({queue,body})});const d=await r.json();if(d.success)location.reload();else alert(d.error);}
+    async function ackQ(id){const r=await fetch('/admin/api/queues/'+id+'/ack',{method:'POST'});const d=await r.json();if(d.success)location.reload();else alert(d.error);}
+    async function delQ(id){if(!confirm('Delete message?'))return;const r=await fetch('/admin/api/queues/'+id,{method:'DELETE'});const d=await r.json();if(d.success)location.reload();else alert(d.error);}
+  </script>`;
   return renderSimpleTablePage({
     title: "Queues",
-    desc: "Durable SQLite queues with visibility leases, retries, idempotency, and DLQ.",
+    desc: "Durable message queues with Enqueue, Ack, and Delete controls.",
     activeNav: "queues",
     section: "Storage & Databases",
-    columns: ["Queue", "Pending", "Leased", "Acked", "DLQ"],
-    rowsHtml: stats.map((q) => `<tr><td class="v8-mono"><strong>${escapeHtml(q.name)}</strong></td><td>${q.pending}</td><td>${q.leased}</td><td>${q.acked}</td><td>${q.dlq}</td></tr>`).join(""),
-    emptyTitle: "No queues active yet",
+    extraTopHtml: formHtml,
+    scripts,
+    columns: ["Queue", "Body", "Status", "Created", "Actions"],
+    rowsHtml: msgs.map((m) => `<tr><td class="v8-mono"><strong>${escapeHtml(m.queue)}</strong></td><td class="v8-mono text-xs">${escapeHtml(m.body.slice(0, 70))}</td><td><span class="v8-badge ${m.status === "acked" ? "v8-badge-success" : "v8-badge-info"}">${escapeHtml(m.status)}</span></td><td class="text-xs text-muted">${escapeHtml(m.createdAt.slice(0, 16).replace("T", " "))}</td><td class="flex gap-2">${m.status === "pending" ? `<button type="button" onclick="ackQ('${escapeHtml(m.id)}')" class="v8-btn v8-btn-sm">Ack</button>` : ""}<button type="button" onclick="delQ('${escapeHtml(m.id)}')" class="v8-btn v8-btn-danger v8-btn-sm">Delete</button></td></tr>`).join(""),
+    emptyTitle: "No queue messages yet — enqueue one above",
     hostname,
   });
 }

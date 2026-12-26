@@ -66,6 +66,7 @@ import type { UserRole } from "./core/users.ts";
 import { CloudflareIntegrationManager } from "./core/cloudflare.ts";
 import type { DeploymentMode } from "./core/cloudflare.ts";
 import { WorkerdRuntimeManager } from "./core/runtime.ts";
+import { KvJsonStore, DoJsonStore, QueueJsonStore } from "./core/storage-lite.ts";
 import {
     renderProjectsPage,
     renderCronPage,
@@ -506,6 +507,9 @@ const browserJobRegistry = new BrowserJobRegistry("./storage/browser-jobs.json")
 const userStore = new UserStore("./storage/users.json", config.adminPassword);
 const cfManager = new CloudflareIntegrationManager("./storage/cloudflare.json");
 const workerdManager = new WorkerdRuntimeManager();
+const kvJsonStore = new KvJsonStore("./storage/kv-store.json");
+const doJsonStore = new DoJsonStore("./storage/do-store.json");
+const queueJsonStore = new QueueJsonStore("./storage/queue-store.json");
 
 // Admin authentication middleware (M01: real sessions, rate limiting, bearer tokens)
 async function adminAuth(c: Context, next: Next) {
@@ -1031,9 +1035,48 @@ app.post("/admin/api/backups", adminAuth, (c) => {
 // Active Platform UI Routes (M02-M17)
 app.get("/admin/projects", adminAuth, (c) => c.html(renderProjectsPage(projectStore.list(), c.get("hostname") || "")));
 app.get("/admin/cron", adminAuth, (c) => c.html(renderCronPage(cronRegistry.list(), c.get("hostname") || "")));
-app.get("/admin/kv", adminAuth, (c) => c.html(renderKvPage([], c.get("hostname") || "")));
-app.get("/admin/durable-objects", adminAuth, (c) => c.html(renderDurableObjectsPage([], c.get("hostname") || "")));
-app.get("/admin/queues", adminAuth, (c) => c.html(renderQueuesPage([], c.get("hostname") || "")));
+app.get("/admin/kv", adminAuth, (c) => c.html(renderKvPage(kvJsonStore.list(), c.get("hostname") || "")));
+app.post("/admin/api/kv", adminAuth, async (c) => {
+    try {
+        const p = await parseRequestPayload(c);
+        kvJsonStore.put(String(p.namespace || ""), String(p.key || ""), String(p.value ?? ""), p.ttlSec ? Number(p.ttlSec) : undefined);
+        return c.json<ApiResponse>({ success: true }, 201);
+    } catch (e) { return c.json<ApiResponse>({ success: false, error: String(e) }, 400); }
+});
+app.delete("/admin/api/kv/:ns/:key", adminAuth, (c) => {
+    kvJsonStore.delete(c.req.param("ns"), c.req.param("key"));
+    return c.json<ApiResponse>({ success: true });
+});
+
+app.get("/admin/durable-objects", adminAuth, (c) => c.html(renderDurableObjectsPage(doJsonStore.list(), c.get("hostname") || "")));
+app.post("/admin/api/durable-objects", adminAuth, async (c) => {
+    try {
+        const p = await parseRequestPayload(c);
+        doJsonStore.put(String(p.namespace || ""), String(p.objectId || ""), String(p.key || ""), String(p.value ?? ""));
+        return c.json<ApiResponse>({ success: true }, 201);
+    } catch (e) { return c.json<ApiResponse>({ success: false, error: String(e) }, 400); }
+});
+app.delete("/admin/api/durable-objects/:ns/:oid/:key", adminAuth, (c) => {
+    doJsonStore.delete(c.req.param("ns"), c.req.param("oid"), c.req.param("key"));
+    return c.json<ApiResponse>({ success: true });
+});
+
+app.get("/admin/queues", adminAuth, (c) => c.html(renderQueuesPage(queueJsonStore.list(), c.get("hostname") || "")));
+app.post("/admin/api/queues", adminAuth, async (c) => {
+    try {
+        const p = await parseRequestPayload(c);
+        const msg = queueJsonStore.enqueue(String(p.queue || "default"), String(p.body || ""));
+        return c.json<ApiResponse>({ success: true, data: { message: msg } }, 201);
+    } catch (e) { return c.json<ApiResponse>({ success: false, error: String(e) }, 400); }
+});
+app.post("/admin/api/queues/:id/ack", adminAuth, (c) => {
+    queueJsonStore.ack(c.req.param("id"));
+    return c.json<ApiResponse>({ success: true });
+});
+app.delete("/admin/api/queues/:id", adminAuth, (c) => {
+    queueJsonStore.delete(c.req.param("id"));
+    return c.json<ApiResponse>({ success: true });
+});
 app.get("/admin/routes", adminAuth, (c) => c.html(renderRoutesPage(routeRegistry.list(), c.get("hostname") || "")));
 app.get("/admin/tokens", adminAuth, (c) => c.html(renderTokensPage(apiTokenStore.list(), c.get("hostname") || "")));
 app.get("/admin/secrets", adminAuth, (c) => c.html(renderSecretsPage(secretStore.listMasked(), c.get("hostname") || "")));
