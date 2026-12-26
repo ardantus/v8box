@@ -556,6 +556,7 @@ app.use("*", subdomainRouter);
 // ADMIN ROUTES
 // ============================================================================
 
+app.get("/", (c) => isLocalhostMode ? c.redirect("/admin") : c.notFound());
 app.get("/admin/login", (c) => c.html(getLoginPage()));
 app.post("/admin/login", adminAuth, (c) => c.redirect("/admin"));
 
