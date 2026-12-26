@@ -488,8 +488,9 @@ export function renderLoginPage(error?: string, host = "localhost:3000"): string
 
   <!-- Top bar with Theme Switcher -->
   <div class="fixed top-4 right-4">
-    <button onclick="document.documentElement.classList.toggle('dark'); localStorage.setItem('v8box-theme', document.documentElement.classList.contains('dark') ? 'dark' : 'light')" 
-      class="p-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:text-slate-900 transition-colors shadow-xs">
+    <button onclick="toggleTheme()" 
+      class="p-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:text-slate-900 transition-colors shadow-xs"
+      title="Toggle theme">
       <span class="dark:hidden">${ICONS.moon}</span>
       <span class="hidden dark:inline">${ICONS.sun}</span>
     </button>
@@ -515,7 +516,7 @@ export function renderLoginPage(error?: string, host = "localhost:3000"): string
         </div>
       ` : ""}
 
-      <form method="POST" action="/admin/login" onsubmit="const btn = document.getElementById('loginBtn'); btn.disabled = true; btn.innerHTML = 'Signing in...';">
+      <form method="POST" action="/admin/login" onsubmit="const btn = document.getElementById('loginBtn'); if (btn) { btn.disabled = true; btn.textContent = 'Signing in...'; }">
         <div class="space-y-4">
           <div>
             <label for="passwordInput" class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
@@ -533,11 +534,13 @@ export function renderLoginPage(error?: string, host = "localhost:3000"): string
               />
               <button 
                 type="button" 
-                onclick="const el = document.getElementById('passwordInput'); const isPass = el.type === 'password'; el.type = isPass ? 'text' : 'password'; this.innerHTML = isPass ? '${ICONS.eyeOff.replace(/'/g, "\\'")}' : '${ICONS.eye.replace(/'/g, "\\'")}'"
-                class="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-300 transition-colors"
+                id="togglePasswordBtn"
+                onclick="togglePassword()"
+                class="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-300 transition-colors cursor-pointer"
                 title="Toggle visibility"
               >
-                ${ICONS.eye}
+                <span id="eyeIcon">${ICONS.eye}</span>
+                <span id="eyeOffIcon" class="hidden">${ICONS.eyeOff}</span>
               </button>
             </div>
           </div>
@@ -564,6 +567,25 @@ export function renderLoginPage(error?: string, host = "localhost:3000"): string
       <span>Local-first execution runtime · Self-hosted</span>
     </div>
   </div>
+
+  <script>
+    function togglePassword() {
+      const el = document.getElementById('passwordInput');
+      if (!el) return;
+      const isPass = el.type === 'password';
+      el.type = isPass ? 'text' : 'password';
+      const eye = document.getElementById('eyeIcon');
+      const eyeOff = document.getElementById('eyeOffIcon');
+      if (eye && eyeOff) {
+        eye.classList.toggle('hidden', isPass);
+        eyeOff.classList.toggle('hidden', !isPass);
+      }
+    }
+    function toggleTheme() {
+      const isDark = document.documentElement.classList.toggle('dark');
+      localStorage.setItem('v8box-theme', isDark ? 'dark' : 'light');
+    }
+  </script>
 </body>
 </html>`;
 }
@@ -819,7 +841,7 @@ export function renderWorkersListPage(
                         <a href="/admin/worker/${escapeHtml(w.name)}" class="px-2.5 py-1 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 rounded font-medium">
                           Edit
                         </a>
-                        <button onclick="deleteWorker('${escapeHtml(w.name)}')" class="px-2.5 py-1 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 rounded font-medium">
+                        <button onclick='deleteWorker(${JSON.stringify(w.name)})' class="px-2.5 py-1 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 rounded font-medium">
                           Delete
                         </button>
                       </div>
@@ -959,7 +981,7 @@ export function renderWorkerEditorPage(
         const code = document.getElementById('code').value;
         const msg = document.getElementById('message');
         try {
-          const res = await fetch('/admin/worker/${escapeHtml(name)}', {
+          const res = await fetch('/admin/worker/' + encodeURIComponent(${JSON.stringify(name)}), {
             method: 'POST',
             headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
             body: 'code=' + encodeURIComponent(code)
@@ -978,8 +1000,8 @@ export function renderWorkerEditorPage(
       }
 
       async function testWorker() {
-        const funcName = '${escapeHtml(funcName)}';
-        const workerUrl = ${opts.isLocalhostMode ? "window.location.origin + '/run/' + funcName" : "'http://api." + opts.domain + ":" + opts.port + "/run/' + funcName"};
+        const funcName = ${JSON.stringify(funcName)};
+        const workerUrl = ${opts.isLocalhostMode ? "window.location.origin + '/run/' + encodeURIComponent(funcName)" : JSON.stringify("http://api." + opts.domain + ":" + opts.port + "/run/") + " + encodeURIComponent(funcName)"};
         window.open(workerUrl, '_blank');
       }
     </script>
@@ -1087,7 +1109,7 @@ export function renderPagesPage(
                       </a>
                     </td>
                     <td class="py-3.5 px-5 text-right">
-                      <button onclick="deleteProject('${escapeHtml(p.name)}')" class="px-2.5 py-1 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 rounded font-medium">
+                      <button onclick='deleteProject(${JSON.stringify(p.name)})' class="px-2.5 py-1 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 rounded font-medium">
                         Delete
                       </button>
                     </td>
