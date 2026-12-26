@@ -44,8 +44,8 @@ const NAV_GROUPS: NavGroup[] = [
       { id: "workers", label: "Workers", icon: "cpu", href: "/admin/workers" },
       { id: "pages", label: "Pages", icon: "globe", href: "/admin/pages" },
       { id: "cron", label: "Cron Triggers", icon: "clock", href: "/admin/cron" },
-      { id: "workflows", label: "Workflows", icon: "layers", planned: true },
-      { id: "containers", label: "Containers", icon: "server", planned: true },
+      { id: "workflows", label: "Workflows", icon: "layers", href: "/admin/workflows" },
+      { id: "containers", label: "Containers", icon: "server", href: "/admin/containers" },
     ],
   },
   {
@@ -56,7 +56,7 @@ const NAV_GROUPS: NavGroup[] = [
       { id: "kv", label: "KV Storage", icon: "layers", href: "/admin/kv" },
       { id: "durable-objects", label: "Durable Objects", icon: "server", href: "/admin/durable-objects" },
       { id: "queues", label: "Queues", icon: "activity", href: "/admin/queues" },
-      { id: "vector", label: "Vector Database", icon: "database", planned: true },
+      { id: "vector", label: "Vector Database", icon: "database", href: "/admin/vector" },
     ],
   },
   {
@@ -69,9 +69,9 @@ const NAV_GROUPS: NavGroup[] = [
   {
     title: "AI & Automation",
     items: [
-      { id: "ai-gateway", label: "AI Gateway", icon: "sparkles", planned: true },
-      { id: "workers-ai", label: "Workers AI", icon: "cpu", planned: true },
-      { id: "browser-auto", label: "Browser Automation", icon: "globe", planned: true },
+      { id: "ai-gateway", label: "AI Gateway", icon: "sparkles", href: "/admin/ai-gateway" },
+      { id: "workers-ai", label: "Workers AI", icon: "cpu", href: "/admin/workers-ai" },
+      { id: "browser-auto", label: "Browser Automation", icon: "globe", href: "/admin/browser" },
     ],
   },
   {

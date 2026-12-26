@@ -7,6 +7,7 @@ import type { DeploymentRecord } from "../core/deployments.ts";
 import type { BackupManifest } from "../core/backup.ts";
 import type { AuditEvent } from "../core/security.ts";
 import type { TelemetryEvent } from "../core/observability.ts";
+import type { WorkflowRunRecord, ContainerWorkload, AiProviderConfig, BrowserJobRecord } from "../core/advanced.ts";
 
 export function renderProjectsPage(projects: ProjectRecord[], hostname?: string): string {
   const rows = projects.length === 0
@@ -236,6 +237,84 @@ export function renderBackupsPage(backups: BackupManifest[], hostname?: string):
     columns: ["Backup ID", "Created", "Files", "Total Size"],
     rowsHtml: backups.map((b) => `<tr><td class="v8-mono text-sm"><strong>${escapeHtml(b.id)}</strong></td><td class="text-sm text-muted">${escapeHtml(b.createdAt.slice(0, 19).replace("T", " "))}</td><td>${b.files.length}</td><td>${(b.totalBytes / 1024).toFixed(2)} KB</td></tr>`).join(""),
     emptyTitle: "No backups created yet",
+    hostname,
+  });
+}
+
+export function renderWorkflowsPage(runs: WorkflowRunRecord[], hostname?: string): string {
+  return renderSimpleTablePage({
+    title: "Workflows",
+    desc: "Durable multi-step execution pipelines with persisted step outputs.",
+    activeNav: "workflows",
+    section: "Compute",
+    columns: ["Workflow", "Steps", "Status", "Updated"],
+    rowsHtml: runs.map((r) => `<tr><td class="v8-mono"><strong>${escapeHtml(r.name)}</strong></td><td>${r.steps.length} steps</td><td><span class="v8-badge ${r.status === "completed" ? "v8-badge-success" : "v8-badge-info"}">${escapeHtml(r.status)}</span></td><td class="text-xs text-muted">${escapeHtml(r.updatedAt.slice(0, 19).replace("T", " "))}</td></tr>`).join(""),
+    emptyTitle: "No workflow runs recorded yet",
+    hostname,
+  });
+}
+
+export function renderContainersPage(items: ContainerWorkload[], hostname?: string): string {
+  return renderSimpleTablePage({
+    title: "Containers",
+    desc: "Optional container workload definitions for sidecars and long-running services.",
+    activeNav: "containers",
+    section: "Compute",
+    columns: ["Name", "Image", "Port", "Status"],
+    rowsHtml: items.map((c) => `<tr><td><strong>${escapeHtml(c.name)}</strong></td><td class="v8-mono text-sm">${escapeHtml(c.image)}</td><td class="v8-mono">${c.port}</td><td><span class="v8-badge v8-badge-neutral">${escapeHtml(c.status)}</span></td></tr>`).join(""),
+    emptyTitle: "No container workloads registered yet",
+    hostname,
+  });
+}
+
+export function renderVectorPage(namespaces: Array<{ namespace: string; count: number }>, hostname?: string): string {
+  return renderSimpleTablePage({
+    title: "Vector Database",
+    desc: "Local cosine-similarity vector index for RAG and semantic search.",
+    activeNav: "vector",
+    section: "Storage & Databases",
+    columns: ["Namespace", "Vectors", "Metric"],
+    rowsHtml: namespaces.map((n) => `<tr><td class="v8-mono"><strong>${escapeHtml(n.namespace)}</strong></td><td>${n.count}</td><td>Cosine Similarity</td></tr>`).join(""),
+    emptyTitle: "No vector namespaces indexed yet",
+    hostname,
+  });
+}
+
+export function renderAiGatewayPage(providers: AiProviderConfig[], hostname?: string): string {
+  return renderSimpleTablePage({
+    title: "AI Gateway",
+    desc: "Configure local Ollama, llama.cpp, or OpenAI-compatible LLM endpoints.",
+    activeNav: "ai-gateway",
+    section: "AI & Automation",
+    columns: ["Name", "Provider", "Endpoint", "Default Model", "Status"],
+    rowsHtml: providers.map((p) => `<tr><td><strong>${escapeHtml(p.name)}</strong></td><td><span class="v8-badge v8-badge-info">${escapeHtml(p.provider)}</span></td><td class="v8-mono text-sm">${escapeHtml(p.endpoint)}</td><td class="v8-mono text-sm">${escapeHtml(p.defaultModel)}</td><td><span class="v8-badge ${p.enabled ? "v8-badge-success" : "v8-badge-neutral"}">${p.enabled ? "Enabled" : "Disabled"}</span></td></tr>`).join(""),
+    emptyTitle: "No AI providers configured yet",
+    hostname,
+  });
+}
+
+export function renderWorkersAiPage(providers: AiProviderConfig[], hostname?: string): string {
+  return renderSimpleTablePage({
+    title: "Workers AI",
+    desc: "Serverless inference endpoints backed by configured local or remote AI Gateway providers.",
+    activeNav: "workers-ai",
+    section: "AI & Automation",
+    columns: ["Model", "Provider", "Endpoint"],
+    rowsHtml: providers.map((p) => `<tr><td class="v8-mono"><strong>${escapeHtml(p.defaultModel)}</strong></td><td>${escapeHtml(p.name)}</td><td class="v8-mono text-sm">${escapeHtml(p.endpoint)}</td></tr>`).join(""),
+    emptyTitle: "Configure an AI Gateway provider to enable Workers AI models",
+    hostname,
+  });
+}
+
+export function renderBrowserAutomationPage(jobs: BrowserJobRecord[], hostname?: string): string {
+  return renderSimpleTablePage({
+    title: "Browser Automation",
+    desc: "Optional headless browser job queue (Playwright / CDP) for screenshots, PDFs, and scraping.",
+    activeNav: "browser-auto",
+    section: "AI & Automation",
+    columns: ["URL", "Action", "Status", "Created"],
+    rowsHtml: jobs.map((j) => `<tr><td class="v8-mono text-sm">${escapeHtml(j.url)}</td><td><span class="v8-badge v8-badge-info">${escapeHtml(j.action)}</span></td><td><span class="v8-badge v8-badge-neutral">${escapeHtml(j.status)}</span></td><td class="text-xs text-muted">${escapeHtml(j.createdAt.slice(0, 19).replace("T", " "))}</td></tr>`).join(""),
+    emptyTitle: "No browser automation jobs queued yet",
     hostname,
   });
 }

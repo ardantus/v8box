@@ -54,6 +54,13 @@ import { DeploymentStore } from "./core/deployments.ts";
 import { TelemetryStore } from "./core/observability.ts";
 import { BackupManager } from "./core/backup.ts";
 import {
+    WorkflowEngine,
+    ContainerRegistry,
+    VectorStore,
+    AiGatewayRegistry,
+    BrowserJobRegistry,
+} from "./core/advanced.ts";
+import {
     renderProjectsPage,
     renderCronPage,
     renderKvPage,
@@ -66,6 +73,12 @@ import {
     renderObservabilityPage,
     renderDeploymentsPage,
     renderBackupsPage,
+    renderWorkflowsPage,
+    renderContainersPage,
+    renderVectorPage,
+    renderAiGatewayPage,
+    renderWorkersAiPage,
+    renderBrowserAutomationPage,
 } from "./ui/platform-pages.ts";
 
 // ============================================================================
@@ -477,6 +490,11 @@ const routeRegistry = new RouteRegistry("./storage/routes.json");
 const deploymentStore = new DeploymentStore("./storage/deployments.json", "./storage/artifacts");
 const telemetryStore = new TelemetryStore("./logs/telemetry.jsonl");
 const backupManager = new BackupManager("./storage/backups");
+const workflowEngine = new WorkflowEngine("./storage/workflows.json");
+const containerRegistry = new ContainerRegistry("./storage/containers.json");
+const vectorStore = new VectorStore("./storage/vectors.json");
+const aiGatewayRegistry = new AiGatewayRegistry("./storage/ai-gateway.json");
+const browserJobRegistry = new BrowserJobRegistry("./storage/browser-jobs.json");
 
 // Admin authentication middleware (M01: real sessions, rate limiting, bearer tokens)
 async function adminAuth(c: Context, next: Next) {
@@ -780,6 +798,12 @@ app.get("/admin/audit", adminAuth, (c) => c.html(renderAuditPage(auditLogger.rec
 app.get("/admin/observability", adminAuth, (c) => c.html(renderObservabilityPage(telemetryStore.summarize(), telemetryStore.recent(50), c.get("hostname") || "")));
 app.get("/admin/deployments", adminAuth, (c) => c.html(renderDeploymentsPage(deploymentStore.list(), c.get("hostname") || "")));
 app.get("/admin/backups", adminAuth, (c) => c.html(renderBackupsPage(backupManager.listBackups(), c.get("hostname") || "")));
+app.get("/admin/workflows", adminAuth, (c) => c.html(renderWorkflowsPage(workflowEngine.list(), c.get("hostname") || "")));
+app.get("/admin/containers", adminAuth, (c) => c.html(renderContainersPage(containerRegistry.list(), c.get("hostname") || "")));
+app.get("/admin/vector", adminAuth, (c) => c.html(renderVectorPage(vectorStore.listNamespaces(), c.get("hostname") || "")));
+app.get("/admin/ai-gateway", adminAuth, (c) => c.html(renderAiGatewayPage(aiGatewayRegistry.list(), c.get("hostname") || "")));
+app.get("/admin/workers-ai", adminAuth, (c) => c.html(renderWorkersAiPage(aiGatewayRegistry.list(), c.get("hostname") || "")));
+app.get("/admin/browser", adminAuth, (c) => c.html(renderBrowserAutomationPage(browserJobRegistry.list(), c.get("hostname") || "")));
 app.get("/metrics", adminAuth, (c) => c.text(telemetryStore.toPrometheusText(), 200, { "Content-Type": "text/plain; version=0.0.4" }));
 
 // Worker Detail - Code Editor + Logs

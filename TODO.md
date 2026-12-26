@@ -1,23 +1,52 @@
 # V8Box Implementation TODO
 
-## Completed / Verified
-- [x] **M00:** Baseline audit, runtime verification, `VERSION`, `AGENTS.md`, `SECURITY.md`, `ROADMAP.md`, `CHANGELOG.md`, `docs/BASELINE-AUDIT.md`, `docs/FEATURE-MATRIX.md`, `docs/ARCHITECTURE.md`.
-- [x] **UI Redesign:** Modular `ui/` design system, Light/Dark themes, responsive shell, Service Catalog, Cloudflare Integration preview.
+**Last Updated:** 2026-12-26  
+**Branch:** `feat/v8box-ui-redesign`  
+**Automated Tests:** `25/25 PASS` (`node --test tests/*.test.ts`)
 
-## Active Milestones
-- [x] **M01 — Security Foundation:**
-  - [x] Implement `core/security.ts` (scrypt hashing, server-side sessions, rate limiting, scoped API tokens, audit log with redaction, safe ZIP validation, HMAC Git webhook).
-  - [x] Wire `core/security.ts` into `server.ts` preserving login/logout UI.
-  - [x] Add & run `tests/security.test.ts` via `node --test` (7/7 PASS).
-- [x] **M02 — Projects & Resource Management:**
-  - [x] Implement `core/projects.ts` (persistent project CRUD, resource associations, quotas, legacy migration).
-  - [x] Wire `/admin/api/projects` endpoints into `server.ts`.
-  - [x] Add & run `tests/projects.test.ts` via `node --test` (1/1 PASS).
+---
 
-## Upcoming Milestones (M03–M22)
-- [ ] M03: Real Workerd runtime adapter & sandboxing
-- [ ] M04: Worker lifecycle & scoped service bindings
-- [ ] M05: Pages manifests, immutable deploys & Git builds
-- [ ] M06–M11: D1, R2, KV, Durable Queues, Cron Triggers, Durable Objects
-- [ ] M12–M17: Secrets, Versioning/Rollback, Real Observability, Cloudflare Integration, CLI, Backup/Restore
-- [ ] M18–M22: Optional Advanced Services, Multi-user/RBAC, Multi-node HA, Commercial Edition, Compatibility Matrix
+## ✅ SUDAH SELESAI & TERVERIFIKASI (`VERIFIED`)
+
+### UI/UX & Navigasi
+- [x] Redesign Login, Dashboard, Workers, Worker Editor, Pages, SQL Database Explorer, Object Storage (S3), Service Catalog, Cloudflare Integration (`ui/`).
+- [x] Light & Dark theme, responsive layout, Lucide inline SVG icons, toast notifications.
+- [x] **Seluruh menu sidebar sudah aktif & terhubung** (tidak ada lagi menu `Planned` di sidebar).
+
+### Private Edition Core (M00 – M18 & M22)
+- [x] **M00 — Baseline Audit & Docs:** `VERSION`, `AGENTS.md`, `SECURITY.md`, `ROADMAP.md`, `CHANGELOG.md`, `docs/BASELINE-AUDIT.md`, `docs/ARCHITECTURE.md`.
+- [x] **M01 — Security Foundation (`core/security.ts`):** Salted `scrypt` password hashing, 256-bit server-side sessions, `HttpOnly`/`SameSite=Lax` cookies, login rate limiting, scoped Bearer API tokens, audit log + secret redaction, safe ZIP validation, HMAC-SHA256 Git webhook.
+- [x] **M02 — Projects & Resource Management (`core/projects.ts`):** Persistent project CRUD, resource ownership enforcement, legacy migration, `/admin/projects` UI & `/admin/api/projects`.
+- [x] **M03 — Workerd Runtime Adapter (`core/runtime.ts`):** Cap'n Proto config generator, compatibility date validation, health check, `LegacyDenoAdapter`.
+- [x] **M04 — Scoped Bindings & Wrangler Import (`core/bindings.ts`):** `BindingRegistry` + parser `wrangler.jsonc`/`wrangler.toml` dengan diagnostik.
+- [x] **M05 — Pages Manifests, Headers & Redirects (`core/pages.ts`):** Asset manifest, SHA-256 ETag, `_headers`, `_redirects`.
+- [x] **M06 — D1-Compatible SQLite (`core/d1.ts`):** `prepare`, `bind`, `all`, `first`, `run`, `batch`, `exec`.
+- [x] **M07 — R2-Compatible Local Object Storage (`core/r2.ts`):** `put`, `get`, `head`, `delete`, `list`, path traversal protection.
+- [x] **M08 — KV Storage (`core/kv.ts`):** SQLite KV namespaces, TTL expiration, prefix listing, `/admin/kv`.
+- [x] **M09 — Reliable Durable Queues (`core/queues.ts`):** Visibility leases, crash recovery, backoff retries, idempotency, DLQ, `/admin/queues`.
+- [x] **M10 — Persistent Cron Triggers (`core/cron.ts`):** UTC cron matcher, overlap prevention, `/admin/cron`.
+- [x] **M11 — Durable Objects (`core/durable_objects.ts`):** SQLite stateful actors, serialized execution, transactions, alarms, `/admin/durable-objects`.
+- [x] **M12 — Secrets & Routing (`core/secrets.ts`):** AES-256-GCM encrypted secrets, masked UI (`/admin/secrets`), `RouteRegistry` (`/admin/routes`).
+- [x] **M13 — Deployment Versioning & Rollback (`core/deployments.ts`):** Immutable versions, checksums, atomic rollback, `/admin/deployments`.
+- [x] **M14 — Real Observability (`core/observability.ts`):** Structured telemetry, `/admin/observability`, Prometheus `/metrics`.
+- [x] **M15 — Optional Cloudflare Integration (`core/cloudflare.ts`):** Standalone-first config & safe token verification, `/admin/cloudflare`.
+- [x] **M16 — Developer CLI (`cli.ts`):** `login`, `logout`, `init`, `doctor`, `project list/create`, `--json`.
+- [x] **M17 — Backup & Restore (`core/backup.ts`):** SHA-256 manifest backup, integrity verification, isolated restore, `/admin/backups`.
+- [x] **M18 — Optional Advanced Services (`core/advanced.ts`):** Workflows (`/admin/workflows`), Containers (`/admin/containers`), Vector Database (`/admin/vector`), AI Gateway (`/admin/ai-gateway`), Workers AI (`/admin/workers-ai`), Browser Automation (`/admin/browser`).
+- [x] **M22 — Private Edition Validation:** 25/25 automated tests passing + live Docker stack (`v8box-server`, `v8box-caddy`, `v8box-libsql`, `v8box-valkey`, `v8box-seaweedfs`) berjalan & login terverifikasi.
+
+---
+
+## ⏳ BELUM / DITUNDA / DI LUAR SCOPE
+
+### Operasional & Integrasi Opsional (Belum Dijalankan di Host Ini)
+- [ ] **Workerd Binary Execution Live:** Install binary `workerd` di container/host untuk menjalankan Worker terisolasi via `WorkerdRuntimeManager` (saat ini masih menggunakan `LegacyDenoAdapter`).
+- [ ] **Live Cloudflare API Write Operations:** Membutuhkan kredensial API Token Cloudflare asli dari user.
+- [ ] **Form Create/Edit Interaktif di UI M18:** Halaman `/admin/workflows`, `/admin/containers`, `/admin/vector`, `/admin/ai-gateway`, `/admin/browser`, `/admin/cron`, `/admin/kv`, `/admin/secrets`, `/admin/backups` sudah aktif menampilkan data dari store, namun form tambah/hapus langsung di UI masih bisa diperluas (saat ini baru `Projects`, `Workers`, `Pages`, `Database`, dan `S3` yang punya form CRUD penuh di UI).
+
+### Ditunda (`DEFERRED` sesuai arahan user)
+- [ ] **M19 — Multi-user & Tenant Isolation (RBAC / Workspaces / OIDC)** — `DEFERRED`
+- [ ] **M20 — Multi-node & High Availability Cluster** — `DEFERRED`
+
+### Di Luar Scope Private Edition (`OUT_OF_SCOPE`)
+- [ ] **M21 — Commercial Provider Edition (WHMCS, Billing, Subscriptions, Public Registration)** — `OUT_OF_SCOPE`
