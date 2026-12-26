@@ -121,6 +121,13 @@ export class KVStore {
     }));
   }
 
+  listPage(namespace: string, prefix: string, cursor: string, limit: number) {
+    if (!Number.isInteger(limit) || limit<1 || limit>1000 || prefix.length>512 || cursor.length>512) throw new Error("Invalid list arguments");
+    const rows=this.db.prepare("SELECT key, metadata, expires_at FROM kv_entries WHERE namespace=? AND substr(key,1,length(?))=? AND key>? AND (expires_at IS NULL OR expires_at>?) ORDER BY key LIMIT ?").all(namespace,prefix,prefix,cursor,Date.now(),limit+1) as {key:string,metadata:string|null,expires_at:number|null}[];
+    const keys=rows.slice(0,limit).map(r=>({name:r.key,expiration:r.expires_at?Math.floor(r.expires_at/1000):undefined,metadata:r.metadata?JSON.parse(r.metadata):undefined}));
+    return {keys,list_complete:rows.length<=limit,cursor:rows.length>limit?keys.at(-1)?.name:undefined};
+  }
+
   close(): void {
     this.db.close();
   }

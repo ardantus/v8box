@@ -2,6 +2,14 @@
 
 All notable changes to V8Box are documented in this file.
 
+## [0.2.2-dev] - 2026-12-26
+
+- Real Workerd service bridge for a documented subset of D1, R2, KV, Queue, and persistent actors. Per-invocation scoped capabilities; D1 uses bounded dedicated SQLite subprocesses.
+- Opt-in scheduled and queue handlers with lease/retry/DLQ, serialized actor fetch/alarm, opt-in non-hibernating Worker WebSocket proxy. Existing HTTP Cron remains the default.
+- Isolated Worker/Pages candidate previews, development-only ENV/secret configuration, explicit promotion and rollback. Preview host must be enabled on a private network.
+- Custom host routing before admin routes, route conflict/ownership validation, operator-reviewed Caddy TLS config export, added project assignment and D1/preview/runtime UI controls.
+- Extended disposable Lite integration and Standard Compose CI; full Cloudflare native compatibility, actor WebSocket hibernation, live public TLS/DNS, and concurrent deploy atomicity remain unverified or unsupported.
+
 ## [0.2.1-dev] - 2026-12-26
 
 - Pinned runtime and dependency lock, actual Lite SQLite/local storage and readiness checks, real authenticated CI.

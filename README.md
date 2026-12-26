@@ -1,4 +1,4 @@
-# V8Box Private Edition (0.2.1-dev)
+# V8Box Private Edition (0.2.2-dev)
 
 Lightweight self-hosted single-node serverless platform. No WHMCS, billing, reseller or public signup.
 

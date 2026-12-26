@@ -76,7 +76,7 @@ export class LiteS3 {
       case "GetObjectCommand": {
         const result = await this.bucket(p.Bucket).get(p.Key);
         if (!result) throw new Error("NoSuchKey");
-        return { Body: Readable.from([result.body]), ContentType: result.contentType, ContentLength: result.size };
+        return { Body: Readable.from([result.body]), ContentType: result.contentType, ContentLength: result.size, ETag: result.etag, Metadata: result.customMetadata, LastModified: new Date(result.uploaded) };
       }
       case "DeleteObjectCommand": await this.bucket(p.Bucket).delete(p.Key); return {};
       case "CopyObjectCommand": {

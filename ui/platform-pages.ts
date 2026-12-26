@@ -15,11 +15,11 @@ export function renderProjectsPage(projects: ProjectRecord[], hostname?: string)
   const rows = projects.length === 0
     ? `<tr><td colspan="5"><div class="v8-empty">${icon("folder", 24)}<div class="v8-empty-title">No projects yet</div><p class="text-sm">Create a project to group workers, pages, databases, and secrets.</p></div></td></tr>`
     : projects.map((p) => `<tr>
-        <td><strong>${escapeHtml(p.name)}</strong><div class="v8-mono text-xs text-muted">${escapeHtml(p.slug)}</div></td>
+        <td><strong>${escapeHtml(p.name)}</strong><div class="v8-mono text-xs text-muted">${escapeHtml(p.slug)}</div><div class="v8-mono text-xs text-muted">${escapeHtml(p.id)}</div></td>
         <td><span class="v8-badge v8-badge-success">${escapeHtml(p.status)}</span></td>
         <td class="text-sm text-muted">${p.resources.workers.length}W · ${p.resources.pages.length}P · ${p.resources.databases.length}DB</td>
         <td class="text-sm text-muted">${escapeHtml(p.updatedAt.slice(0, 16).replace("T", " "))}</td>
-        <td class="text-right"><button type="button" onclick="deleteProject('${escapeHtml(p.id)}')" class="v8-btn v8-btn-danger v8-btn-sm">${icon("trash", 13)}Delete</button></td>
+        <td class="text-right"><button type="button" onclick="assignResource('${escapeHtml(p.id)}')" class="v8-btn v8-btn-sm">Assign Resource</button> <button type="button" onclick="deleteProject('${escapeHtml(p.id)}')" class="v8-btn v8-btn-danger v8-btn-sm">${icon("trash", 13)}Delete</button></td>
       </tr>`).join("");
 
   const content = `
@@ -49,6 +49,12 @@ export function renderProjectsPage(projects: ProjectRecord[], hostname?: string)
       const res = await fetch('/admin/api/projects', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, description }) });
       const data = await res.json();
       if (data.success) location.reload(); else alert(data.error);
+    }
+    async function assignResource(id) {
+      const kind=prompt("Resource kind: workers, pages, databases, buckets, kvNamespaces, queues, durableObjects, domains");
+      if(!kind)return;const name=prompt("Resource name (exact)");
+      if(!name)return;
+      const r=await fetch('/admin/api/projects/'+id+'/resources',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({kind,name})});const d=await r.json();if(d.success)location.reload();else alert(d.error);
     }
     async function deleteProject(id) {
       if (!confirm('Delete project?')) return;
@@ -180,9 +186,9 @@ export function renderQueuesPage(msgs: QueueMsg[], hostname?: string): string {
 }
 
 export function renderRoutesPage(routes: RouteRecord[], hostname?: string): string {
-  const formHtml = `<section class="v8-card mb-5"><div class="v8-card-header"><h2 class="v8-card-title">${icon("plus", 15)}Add Custom Route</h2></div><div class="v8-card-body"><div class="v8-grid v8-grid-4" style="align-items:end;"><input id="rtH" class="v8-input v8-mono" placeholder="app.local"><input id="rtP" class="v8-input v8-mono" value="/*"><input id="rtT" class="v8-input v8-mono" placeholder="hello.ts"><button type="button" onclick="addRt()" class="v8-btn v8-btn-primary">Add Route</button></div></div></section>`;
+  const formHtml = `<section class="v8-card mb-5"><div class="v8-card-header"><h2 class="v8-card-title">${icon("plus", 15)}Add Custom Route</h2></div><div class="v8-card-body"><div class="v8-grid v8-grid-4" style="align-items:end;"><input id="rtH" class="v8-input v8-mono" placeholder="app.local"><input id="rtP" class="v8-input v8-mono" value="/*"><input id="rtT" class="v8-input v8-mono" placeholder="hello.ts"><input id="rtProject" class="v8-input" value="default" placeholder="Project ID"><select id="rtType" class="v8-select"><option value="worker">Worker</option><option value="pages">Pages</option></select><select id="rtTLS" class="v8-select"><option value="local">HTTP local</option><option value="caddy-internal">Caddy internal TLS</option><option value="caddy-auto">Caddy public TLS</option><option value="cloudflare">Cloudflare origin HTTP</option></select><a href="/admin/api/routes/caddy-config" class="v8-btn">Export Caddy Config</a><button type="button" onclick="addRt()" class="v8-btn v8-btn-primary">Add Route</button></div></div></section>`;
   const scripts = `<script>
-    async function addRt(){const hostname=document.getElementById('rtH').value.trim(),pattern=document.getElementById('rtP').value.trim()||'/*',targetName=document.getElementById('rtT').value.trim();if(!hostname||!targetName)return alert('Hostname & target required');const r=await fetch('/admin/api/routes',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({projectId:'default',hostname,pattern,targetType:'worker',targetName,tlsMode:'local'})});const d=await r.json();if(d.success)location.reload();else alert(d.error);}
+    async function addRt(){const hostname=document.getElementById('rtH').value.trim(),pattern=document.getElementById('rtP').value.trim()||'/*',targetName=document.getElementById('rtT').value.trim();if(!hostname||!targetName)return alert('Hostname & target required');const r=await fetch('/admin/api/routes',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({projectId:document.getElementById('rtProject').value,hostname,pattern,targetType:document.getElementById('rtType').value,targetName,tlsMode:document.getElementById('rtTLS').value})});const d=await r.json();if(d.success)location.reload();else alert(d.error);}
     async function delRt(id){if(!confirm('Delete route?'))return;const r=await fetch('/admin/api/routes/'+id,{method:'DELETE'});const d=await r.json();if(d.success)location.reload();else alert(d.error);}
   </script>`;
   return renderSimpleTablePage({
@@ -272,9 +278,11 @@ export function renderObservabilityPage(summary: { totalRequests: number; errorC
 }
 
 export function renderDeploymentsPage(deployments: DeploymentRecord[], hostname?: string): string {
-  const formHtml = `<section class="v8-card mb-5"><div class="v8-card-header"><h2 class="v8-card-title">${icon("upload", 15)}Create Versioned Deployment Snapshot</h2></div><div class="v8-card-body"><div class="v8-grid v8-grid-4" style="align-items:end;"><input id="dpTarget" class="v8-input v8-mono" placeholder="hello.ts"><select id="dpType" class="v8-select"><option value="worker">worker</option><option value="pages">pages</option></select><select id="dpEnv" class="v8-select"><option value="production">production</option><option value="preview">preview</option></select><button type="button" onclick="createDep()" class="v8-btn v8-btn-primary">Create Snapshot</button></div></div></section>`;
+  const formHtml = `<section class="v8-card mb-5"><div class="v8-card-header"><h2 class="v8-card-title">${icon("upload", 15)}Create Versioned Deployment Snapshot</h2></div><div class="v8-card-body"><div class="v8-grid v8-grid-4" style="align-items:end;"><input id="dpTarget" class="v8-input v8-mono" placeholder="hello.ts"><input id="dpProject" class="v8-input" value="default" placeholder="Project ID"><select id="dpType" class="v8-select"><option value="worker">worker</option><option value="pages">pages</option></select><select id="dpEnv" class="v8-select"><option value="production">production</option><option value="preview">preview</option></select><button type="button" onclick="createDep()" class="v8-btn v8-btn-primary">Create Snapshot</button></div><div class="v8-field mt-3"><label class="v8-label">Optional preview candidate Worker source (not saved to production)</label><textarea id="dpSource" class="v8-input" rows="4"></textarea></div><div class="v8-field"><label class="v8-label">Optional preview Pages ZIP (max 10 MiB)</label><input id="dpZip" type="file" accept=".zip" class="v8-input"></div></div></section>`;
   const scripts = `<script>
-    async function createDep(){const targetName=document.getElementById('dpTarget').value.trim(),targetType=document.getElementById('dpType').value,environment=document.getElementById('dpEnv').value;if(!targetName)return alert('Target name required (e.g. hello.ts)');const r=await fetch('/admin/api/deployments',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({projectId:'default',targetName,targetType,environment})});const d=await r.json();if(d.success)location.reload();else alert(d.error);}
+    async function createDep(){const targetName=document.getElementById('dpTarget').value.trim(),targetType=document.getElementById('dpType').value,environment=document.getElementById('dpEnv').value;if(!targetName)return alert('Target name required (e.g. hello.ts)');const payload={projectId:document.getElementById('dpProject').value,targetName,targetType,environment};if(environment==='preview'){const source=document.getElementById('dpSource').value,file=document.getElementById('dpZip').files[0];if(targetType==='worker'&&source.trim())payload.source=source;if(targetType==='pages'&&file){if(file.size>10*1024*1024)return alert('Preview ZIP exceeds 10 MiB');payload.zipBase64=await new Promise((resolve,reject)=>{const fr=new FileReader();fr.onload=()=>resolve(String(fr.result).split(',')[1]);fr.onerror=reject;fr.readAsDataURL(file);});}}const r=await fetch('/admin/api/deployments',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});const d=await r.json();if(d.success)location.reload();else alert(d.error);}
+    function openPreview(id){const u=new URL(location.href);let host=u.hostname.startsWith("admin.")?u.hostname.slice(6):u.hostname;if(host==="127.0.0.1"||host==="[::1]")host="localhost";u.hostname="preview-"+id+"."+host;u.pathname="/";u.search="";u.hash="";window.open(u.toString(),"_blank","noopener,noreferrer");}
+    async function promoteDep(id){if(!confirm("Promote preview to production?"))return;const r=await fetch("/admin/api/deployments/"+id+"/promote",{method:"POST"});const d=await r.json();if(d.success)location.reload();else alert(d.error);}
     async function rollbackDep(id){if(!confirm('Rollback to this deployment version?'))return;const r=await fetch('/admin/api/deployments/'+id+'/rollback',{method:'POST'});const d=await r.json();if(d.success)location.reload();else alert(d.error);}
   </script>`;
   return renderSimpleTablePage({
@@ -285,7 +293,7 @@ export function renderDeploymentsPage(deployments: DeploymentRecord[], hostname?
     extraTopHtml: formHtml,
     scripts,
     columns: ["Target", "Version", "Env", "Checksum", "Status", "Created", "Actions"],
-    rowsHtml: deployments.map((d) => `<tr><td class="v8-mono"><strong>${escapeHtml(d.targetName)}</strong></td><td>v${d.version}</td><td><span class="v8-badge v8-badge-info">${escapeHtml(d.environment)}</span></td><td class="v8-mono text-xs">${escapeHtml(d.checksum.slice(0, 12))}</td><td><span class="v8-badge ${d.status === "active" ? "v8-badge-success" : "v8-badge-neutral"}">${escapeHtml(d.status)}</span></td><td class="text-xs text-muted">${escapeHtml(d.createdAt.slice(0, 16).replace("T", " "))}</td><td>${d.status === "active" ? '<span class="text-xs text-muted">Active</span>' : `<button type="button" onclick="rollbackDep('${escapeHtml(d.id)}')" class="v8-btn v8-btn-sm">Rollback</button>`}</td></tr>`).join(""),
+    rowsHtml: deployments.map((d) => `<tr><td class="v8-mono"><strong>${escapeHtml(d.targetName)}</strong></td><td>v${d.version}</td><td><span class="v8-badge v8-badge-info">${escapeHtml(d.environment)}</span></td><td class="v8-mono text-xs">${escapeHtml(d.checksum.slice(0, 12))}</td><td><span class="v8-badge ${d.status === "active" ? "v8-badge-success" : "v8-badge-neutral"}">${escapeHtml(d.status)}</span></td><td class="text-xs text-muted">${escapeHtml(d.createdAt.slice(0, 16).replace("T", " "))}</td><td>${d.environment === "preview" && d.status === "active" ? `<button type="button" onclick="promoteDep('${escapeHtml(d.id)}')" class="v8-btn v8-btn-sm">Promote</button> <button type="button" onclick="openPreview('${escapeHtml(d.id)}')" class="v8-btn v8-btn-sm">Open preview</button>` : d.status === "active" ? '<span class="text-xs text-muted">Active</span>' : `<button type="button" onclick="rollbackDep('${escapeHtml(d.id)}')" class="v8-btn v8-btn-sm">Rollback</button>`}</td></tr>`).join(""),
     emptyTitle: "No versioned deployments yet — save a Worker or create a snapshot above",
     hostname,
   });

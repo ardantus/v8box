@@ -47,7 +47,7 @@ import {
 import { ProjectStore } from "./core/projects.ts";
 import type { ResourceKind } from "./core/projects.ts";
 import { CronRegistry } from "./core/cron.ts";
-import { SecretStore, RouteRegistry } from "./core/secrets.ts";
+import { SecretStore, RouteRegistry, renderCaddyRoutes } from "./core/secrets.ts";
 import { DeploymentStore } from "./core/deployments.ts";
 import { TelemetryStore } from "./core/observability.ts";
 import { BackupManager } from "./core/backup.ts";
@@ -68,6 +68,9 @@ import { LiteSql, LiteCache, LiteS3 } from "./core/lite-services.ts";
 import { KVStore } from "./core/kv.ts";
 import { snapshotPages, installPages, serveStaticPage } from "./core/pages-runtime.ts";
 import { BindingRegistry } from "./core/bindings.ts";
+import { dataDispatcher, validateDataBinding, owns, dataKinds, executeD1, type ActorEvent } from "./core/binding-bridge.ts";
+import { Buffer } from "node:buffer";
+import type { BindingDefinition } from "./core/bindings.ts";
 import { WorkerdRuntimeManager } from "./core/runtime.ts";
 import { DurableObjectStore } from "./core/durable_objects.ts";
 import { DurableQueueStore } from "./core/queues.ts";
@@ -513,6 +516,7 @@ const userStore = new UserStore("./storage/users.json", config.adminPassword);
 const cfManager = new CloudflareIntegrationManager("./storage/cloudflare.json");
 const workerdManager = new WorkerdRuntimeManager();
 const bindingRegistry = new BindingRegistry();
+let previewActive=0;
 const kvStore = new KVStore();
 const doStore = new DurableObjectStore();
 const queueStore = new DurableQueueStore();
@@ -612,11 +616,56 @@ const app = new Hono();
 
 // Apply subdomain router globally
 app.use("*", subdomainRouter);
+// Preview is a separate origin, never the admin origin or a production route.
+// Preview UUID is a capability URL; enable only on the private network.
+app.use("*", async(c,next)=>{
+ const host=(c.req.header("host")||"").toLowerCase().replace(/:\d+$/,"");
+ const suffix="."+config.domain.toLowerCase();
+ if(!host.startsWith("preview-")||!host.endsWith(suffix))return next();
+ if(Deno.env.get("V8BOX_ENABLE_PREVIEWS")!=="true")return c.notFound();
+ const id=host.slice(8,-suffix.length);
+ if(!/^[a-f0-9-]{36}$/.test(id)||!["GET","HEAD","POST"].includes(c.req.method))return c.notFound();
+ try{
+   const {record,content}=deploymentStore.readArtifact(id);
+   if(record.environment!=="preview"||record.status!=="active")return c.notFound();
+   const kind=record.targetType==="worker"?"workers":"pages";
+   const name=record.targetName.replace(/\.ts$/,"");
+   if(!owns(projectStore,record.projectId,kind,name))return c.notFound();
+   let response:Response;
+   if(record.targetType==="worker")response=await executeWorker(name,c.req.raw,undefined,{source:new TextDecoder().decode(content),projectId:record.projectId});
+   else {
+     if(!["GET","HEAD"].includes(c.req.method))return c.notFound();
+     if(previewActive>=4)return c.text("Preview busy",503);
+     previewActive++;
+     const dir=await Deno.makeTempDir();
+     try{await installPages(dir+"/site",content);response=serveStaticPage(dir+"/site",c.req.path,c.req.raw,getMimeType);}
+     finally{await Deno.remove(dir,{recursive:true});previewActive--;}
+   }
+   const headers=new Headers(response.headers);headers.delete("set-cookie");headers.set("Cache-Control","no-store");headers.set("Referrer-Policy","no-referrer");headers.set("X-Robots-Tag","noindex, nofollow");headers.set("X-Content-Type-Options","nosniff");
+   return new Response(response.body,{status:response.status,headers});
+ }catch{return c.notFound();}
+});
 
 // ============================================================================
 // ADMIN ROUTES
 // ============================================================================
 
+// Explicit custom hosts are dispatched before normal /, /health or admin routes.
+app.use("*",async(c,next)=>{
+ const host=(c.req.header("host")||"").toLowerCase().replace(/:\d+$/,"");
+ if(isAllowedAdminHost(host,config.domain)||host===`api.${config.domain}`)return next();
+ const custom=routeRegistry.list().some(r=>r.hostname.toLowerCase()===host);
+ if(!custom)return next();
+ const route=routeRegistry.resolve(host,c.req.path);
+ if(!route)return c.notFound();
+ if(route.targetType==="worker"){
+   const name=route.targetName.replace(/\.ts$/,""), binding=bindingRegistry.getWorkerBindings(name);
+   if(["query","upload"].includes(name)||binding?.runtime!=="workerd"||binding.projectId!==route.projectId)return c.notFound();
+   return executeWorker(name,c.req.raw);
+ }
+ if(route.targetType==="pages"&&["GET","HEAD"].includes(c.req.method)&&owns(projectStore,route.projectId,"pages",route.targetName))return serveProjectFile(c,route.targetName,c.req.path);
+ return c.notFound();
+});
 app.get("/health", (c) => c.json({ status: "ok" }));
 app.get("/ready", async (c) => {
     const checks = await Promise.allSettled([
@@ -720,6 +769,7 @@ app.post("/admin/api/projects/:id/resources", adminAuth, async (c) => {
         const payload = await parseRequestPayload(c);
         const kind = String(payload.kind || "") as ResourceKind;
         const name = String(payload.name || "").trim();
+        if(!["workers","pages","databases","buckets","kvNamespaces","queues","durableObjects","domains"].includes(kind)||!name||name.length>253)throw Error("Invalid resource");
         const project = projectStore.assignResource(c.req.param("id"), kind, name);
         auditLogger.record({ actor: String(c.get("actor") || "admin"), action: "project.assign_resource", resource: `${project.slug}:${kind}:${name}`, status: "success" });
         return c.json<ApiResponse>({ success: true, data: { project } });
@@ -876,14 +926,25 @@ app.put("/admin/api/workers/:name/runtime", adminAuth, async (c) => {
         const p = await c.req.json();
         if (!["workerd", "legacy-deno"].includes(p.runtime)) return c.json({ success: false, error: "Invalid runtime" }, 400);
         const projectId = String(p.projectId || "default");
-        if (projectId !== "default" && !projectStore.get(projectId)?.resources.workers.some(w => w === name || w === name + ".ts"))
+        if (!owns(projectStore,projectId,"workers",name))
             return c.json({ success: false, error: "Worker is not assigned to this project" }, 403);
         const bindings = Array.isArray(p.bindings) ? p.bindings : [];
-        if (bindings.some((b: any) => !["ENV", "SECRETS"].includes(b.type) || typeof b.target !== "string"))
-            return c.json({ success: false, error: "Only ENV and SECRETS are currently supported by Workerd execution" }, 400);
+        if (bindings.length>32 || bindings.some((b: any) => !b || typeof b.name!=="string" || b.name==="__V8BOX_BRIDGE" || !["ENV","SECRETS","DB","R2_BUCKET","KV_NAMESPACE","QUEUE","DURABLE_OBJECT"].includes(b.type) || typeof b.target !== "string"))
+            return c.json({ success: false, error: "Invalid or unsupported binding" }, 400);
+        for(const b of bindings) if(Object.hasOwn(dataKinds,b.type)) {
+          checkData(projectId,b);
+          if(b.type==="DURABLE_OBJECT"&&bindingRegistry.list().some(r=>r.workerName!==name&&r.bindings.some(x=>x.type==="DURABLE_OBJECT"&&x.target===b.target)))throw Error("Actor namespace already assigned");
+        }
+        if(new Set(bindings.filter((b:any)=>b.type==="DURABLE_OBJECT").map((b:any)=>b.target)).size!==bindings.filter((b:any)=>b.type==="DURABLE_OBJECT").length)throw Error("Duplicate actor namespace");
+        const queueConsumers = p.queueConsumers ?? bindingRegistry.getWorkerBindings(name)?.queueConsumers ?? [];
+        if(!Array.isArray(queueConsumers)||queueConsumers.length>8||queueConsumers.some((q:any)=>typeof q!=="string"))throw Error("Invalid queue consumers");
+        for(const q of queueConsumers){checkData(projectId,{name:"QUEUE",type:"QUEUE",target:q});if(bindingRegistry.list().some(r=>r.workerName!==name&&r.enabled&&r.queueConsumers?.includes(q)))throw Error("Queue already has a consumer");}
+        if(queueConsumers.length&&p.runtime!=="workerd")throw Error("Queue consumers require Workerd");
+        const previewBindings=p.previewBindings??bindingRegistry.getWorkerBindings(name)?.previewBindings??[];
+        if(!Array.isArray(previewBindings)||previewBindings.length>32||previewBindings.some((b:any)=>!b||!["ENV","SECRETS"].includes(b.type)||typeof b.name!=="string"||! /^[A-Z_][A-Z0-9_]*$/i.test(b.name)||b.name==="__V8BOX_BRIDGE"||typeof b.target!=="string")||new Set(previewBindings.map((b:any)=>b.name)).size!==previewBindings.length)throw Error("Invalid development bindings");
         const rec = bindingRegistry.setWorkerBindings({
             workerName: name, projectId, runtime: p.runtime, compatibilityDate: String(p.compatibilityDate || "2026-01-01"),
-            enabled: p.enabled !== false, allowEgress: p.allowEgress === true, bindings, routes: [],
+            enabled: p.enabled !== false, allowEgress: p.allowEgress === true, allowWebSocket:p.allowWebSocket===true, bindings, queueConsumers, cronMode:p.cronMode==="scheduled"?"scheduled":"http", previewBindings, routes: [],
         });
         return c.json({ success: true, data: rec });
     } catch (e) { return c.json({ success: false, error: String(e) }, 400); }
@@ -1184,13 +1245,18 @@ app.delete("/admin/api/secrets/:projectId/:env/:key", adminAuth, (c) => {
 app.post("/admin/api/routes", adminAuth, async (c) => {
     try {
         const p = await parseRequestPayload(c);
+        const projectId=String(p.projectId||"default"), hostname=String(p.hostname||"").toLowerCase(), targetType=String(p.targetType||"worker"), name=String(p.targetName||"").replace(/\.ts$/,"");
+        if(isAllowedAdminHost(hostname,config.domain)||hostname===config.domain||hostname===`api.${config.domain}`||hostname.startsWith("preview-"))throw Error("Reserved hostname");
+        if(!["worker","pages"].includes(targetType)||!isValidName(name)||!owns(projectStore,projectId,targetType==="worker"?"workers":"pages",name))throw Error("Invalid target or project");
+        if(targetType==="worker"&&(!await exists(`./functions/${name}.ts`)||bindingRegistry.getWorkerBindings(name)?.runtime!=="workerd"||["query","upload"].includes(name)))throw Error("Route requires an isolated Worker");
+        if(targetType==="pages"&&!await exists(`./storage/pages/${name}`))throw Error("Pages project missing");
         const rec = routeRegistry.add({
-            projectId: String(p.projectId || "default"),
-            hostname: String(p.hostname || ""),
+            projectId,
+            hostname,
             pattern: String(p.pattern || "/*"),
             targetType: (String(p.targetType || "worker") as "worker" | "pages"),
-            targetName: String(p.targetName || ""),
-            tlsMode: (String(p.tlsMode || "local") as "local" | "caddy-auto" | "cloudflare"),
+            targetName: name,
+            tlsMode: (String(p.tlsMode || "local") as "local" | "caddy-auto" | "caddy-internal" | "cloudflare"),
         });
         return c.json<ApiResponse>({ success: true, data: { route: rec } }, 201);
     } catch (e) { return c.json<ApiResponse>({ success: false, error: String(e) }, 400); }
@@ -1199,6 +1265,7 @@ app.post("/admin/api/routes", adminAuth, async (c) => {
 app.post("/admin/api/secrets", adminAuth, async (c) => {
     try {
         const p = await parseRequestPayload(c);
+        if(!["development","staging","production"].includes(String(p.environment||"production")))throw Error("Invalid secret environment");
         const res = secretStore.put(
             String(p.projectId || "default"),
             (String(p.environment || "production") as "development" | "staging" | "production"),
@@ -1300,6 +1367,7 @@ app.delete("/admin/api/queues/:id", adminAuth, (c) => {
 });
 app.get("/admin/api/kv", adminAuth, (c) => c.json({ success: true, data: kvStore.listEntries() }));
 app.get("/admin/api/durable-objects", adminAuth, (c) => c.json({ success: true, data: doStore.listEntries() }));
+app.get("/admin/api/routes/caddy-config",adminAuth,c=>{try{return c.text(renderCaddyRoutes(routeRegistry.list()),200,{"Content-Disposition":"attachment; filename=v8box-routes.caddy","Cache-Control":"no-store"});}catch{return c.json({success:false,error:"Invalid route configuration"},400);}});
 app.get("/admin/routes", adminAuth, (c) => c.html(renderRoutesPage(routeRegistry.list(), c.get("hostname") || "")));
 app.get("/admin/tokens", adminAuth, (c) => c.html(renderTokensPage(apiTokenStore.list(), c.get("hostname") || "")));
 app.get("/admin/secrets", adminAuth, (c) => c.html(renderSecretsPage(secretStore.listMasked(), c.get("hostname") || "")));
@@ -1315,27 +1383,41 @@ app.post("/admin/api/deployments", adminAuth, async (c) => {
         const targetType = (String(p.targetType || "worker") as "worker" | "pages");
         const environment = (String(p.environment || "production") as "preview" | "production");
         if (!["production","preview"].includes(environment)) return c.json({ success: false, error: "Invalid environment" }, 400);
+        const projectId=String(p.projectId||"default");
+        const name=targetName.replace(/\.ts$/,"");
+        if(!owns(projectStore,projectId,targetType==="worker"?"workers":"pages",name))throw Error("Target not assigned to project");
         let content: string | Uint8Array;
-        if (targetType === "worker" && /^[a-zA-Z0-9_-]+\.ts$/.test(targetName) && await exists(`./functions/${targetName}`))
+        if(environment==="preview" && targetType==="worker" && /^[a-zA-Z0-9_-]+\.ts$/.test(targetName) && typeof p.source==="string") {
+            if(Buffer.byteLength(p.source)>1024*1024||bindingRegistry.getWorkerBindings(name)?.runtime!=="workerd")throw Error("Preview requires configured Workerd and source <= 1 MiB");
+            content=p.source;
+        } else if(environment==="preview" && targetType==="pages" && isValidName(targetName) && typeof p.zipBase64==="string"){
+            if(p.zipBase64.length>14*1024*1024)throw Error("Preview ZIP exceeds 10 MiB");
+            content=Buffer.from(p.zipBase64,"base64");
+            const dir=await Deno.makeTempDir();try{await installPages(dir+"/site",content);}finally{await Deno.remove(dir,{recursive:true});}
+        } else if (targetType === "worker" && /^[a-zA-Z0-9_-]+\.ts$/.test(targetName) && await exists(`./functions/${targetName}`))
             content = await Deno.readTextFile(`./functions/${targetName}`);
         else if (targetType === "pages" && isValidName(targetName) && await exists(`./storage/pages/${targetName}`))
             content = await snapshotPages(`./storage/pages/${targetName}`);
         else return c.json({ success: false, error: "Deployment target not found" }, 404);
         const dep = deploymentStore.create({
-            projectId: String(p.projectId || "default"),
+            projectId,
             targetType,
             targetName,
             content,
             environment,
             creator: String(c.get("actor") || "admin"),
         });
-        return c.json<ApiResponse>({ success: true, data: { deployment: dep } }, 201);
+        return c.json<ApiResponse>({ success: true, data: { deployment: dep, previewHost: environment==="preview"?`preview-${dep.id}.${config.domain}`:undefined } }, 201);
     } catch (e) { return c.json<ApiResponse>({ success: false, error: String(e) }, 400); }
 });
 
-app.post("/admin/api/deployments/:id/rollback", adminAuth, async (c) => {
+app.post("/admin/api/deployments/:id/promote", adminAuth, async(c)=>activateDeployment(c,true));
+app.post("/admin/api/deployments/:id/rollback", adminAuth, async(c)=>activateDeployment(c,false));
+async function activateDeployment(c:Context,promote:boolean) {
     try {
         const { record, content } = deploymentStore.readArtifact(c.req.param("id"));
+        if(promote!== (record.environment==="preview"))throw Error("Use promotion for preview, rollback for production");
+        if(!owns(projectStore,record.projectId,record.targetType==="worker"?"workers":"pages",record.targetName.replace(/\.ts$/,"")))throw Error("Target not assigned");
         if (record.targetType === "worker" && /^[a-zA-Z0-9_-]+\.ts$/.test(record.targetName)) {
             const target = `./functions/${record.targetName}`;
             const temp = target + "." + crypto.randomUUID() + ".tmp";
@@ -1345,10 +1427,10 @@ app.post("/admin/api/deployments/:id/rollback", adminAuth, async (c) => {
             await installPages(`./storage/pages/${record.targetName}`, content);
         } else return c.json({ success: false, error: "Unsupported deployment target" }, 400);
         const dep = deploymentStore.rollback(record.id);
-        auditLogger.record({ actor: String(c.get("actor") || "admin"), action: "deployment.rollback", resource: `${dep.targetName}:v${dep.version}`, status: "success" });
+        auditLogger.record({ actor: String(c.get("actor") || "admin"), action: promote?"deployment.promote":"deployment.rollback", resource: `${dep.targetName}:v${dep.version}`, status: "success" });
         return c.json<ApiResponse>({ success: true, data: { deployment: dep } });
     } catch (e) { return c.json<ApiResponse>({ success: false, error: String(e) }, 400); }
-});
+}
 
 app.get("/admin/settings", adminAuth, async (c) => {
     const workerd = await workerdManager.health();
@@ -2482,30 +2564,56 @@ app.use("/run/:func", async (c, next) => {
     if (["query", "upload"].includes(c.req.param("func") || "")) return adminAuth(c, next);
     return next();
 });
-async function executeWorker(funcName: string, request: Request): Promise<Response> {
+function checkData(projectId:string,b:BindingDefinition) {
+  validateDataBinding(projectStore,projectId,b);
+  if(b.type==="R2_BUCKET"&&[config.s3DefaultBucket,config.s3ProjectsBucket,config.s3FunctionsBucket].includes(b.target))throw Error("Internal bucket is reserved");
+}
+app.post("/admin/api/d1/:name/query",adminAuth,async c=>{
+ try{const name=c.req.param("name"),p=await c.req.json();if(!owns(projectStore,String(p.projectId||"default"),"databases",name))throw Error("Database not assigned");return c.json({success:true,data:await executeD1(name,p.statements)});}
+ catch{return c.json({success:false,error:"D1 query failed"},400);}
+});
+async function executeWorker(funcName: string, request: Request, event?:unknown, preview?:{source:string,projectId:string}): Promise<Response> {
     if (!isValidName(funcName)) return Response.json({ success: false, error: "Invalid function name" }, { status: 400 });
     const startTime = Date.now();
     const workerPath = `./functions/${funcName}.ts`;
-    if (!await exists(workerPath)) return Response.json({ success: false, error: "Worker not found" }, { status: 404 });
+    if (!preview && !await exists(workerPath)) return Response.json({ success: false, error: "Worker not found" }, { status: 404 });
     let response: Response;
     try {
         const binding = bindingRegistry.getWorkerBindings(funcName);
         if (binding && !binding.enabled) return Response.json({ success: false, error: "Worker disabled" }, { status: 503 });
         if (binding?.runtime === "workerd") {
-            const resolved: Record<string, { type: string; value: string }> = {};
-            for (const b of binding.bindings) {
+            if(!owns(projectStore,binding.projectId,"workers",funcName)||preview&&preview.projectId!==binding.projectId)throw Error("Worker is not assigned to project");
+            const resolved: Record<string, { type: string; value?: string; target?:string }> = {};
+            const activeBindings=preview?(binding.previewBindings||[]):binding.bindings;
+            for (const b of activeBindings) {
                 if (b.type === "ENV") resolved[b.name] = { type: "ENV", value: b.target };
                 else if (b.type === "SECRETS") {
-                    const secret = secretStore.decryptForRuntime(binding.projectId, "production", b.target);
+                    const secret = secretStore.decryptForRuntime(binding.projectId, preview?"development":"production", b.target);
                     if (secret === null) throw new Error("Required Worker secret unavailable");
                     resolved[b.name] = { type: "SECRETS", value: secret };
-                } else throw new Error("Unsupported binding");
+                } else {checkData(binding.projectId,b);resolved[b.name]={type:b.type,target:b.target};}
             }
             response = await workerdManager.execute({
                 workerId: funcName, name: funcName, entrypointPath: workerPath,
-                compatibilityDate: binding.compatibilityDate, bindings: resolved, allowEgress: binding.allowEgress,
-            }, await Deno.readTextFile(workerPath), request);
+                compatibilityDate: binding.compatibilityDate, bindings: resolved, allowEgress: !preview && binding.allowEgress, allowWebSocket:!preview&&binding.allowWebSocket,
+            }, preview?.source ?? await Deno.readTextFile(workerPath), request, activeBindings.some(b=>Object.hasOwn(dataKinds,b.type)) ? dataDispatcher(projectStore,binding.projectId,activeBindings,kvStore,queueStore,s3,{
+                    store:doStore,event:(event as ActorEvent)?.kind==="actor"||(event as ActorEvent)?.kind==="alarm"?event as ActorEvent:undefined,
+                    invoke:async(b,id,r)=>{
+                      if(!r||typeof r.url!=="string"||!["GET","HEAD","POST","PUT","PATCH","DELETE","OPTIONS"].includes(r.method)||typeof r.body==="string"&&r.body.length>1048576||!Array.isArray(r.headers)||r.headers.length>64)throw Error("Invalid actor request");
+                      const url=new URL(r.url);if(!["http:","https:"].includes(url.protocol))throw Error("Invalid actor URL");
+                      const headers=new Headers(r.headers);for(const h of ["cookie","authorization","host"])headers.delete(h);
+                      const actorEvent:ActorEvent={kind:"actor",binding:b.name,className:b.className!,objectId:id,request:{url:url.toString(),method:r.method,headers:[...headers],body:["GET","HEAD"].includes(r.method)?undefined:r.body}};
+                      return doStore.runSerialized(b.target,id,async()=>{
+                        const response=await executeWorker(funcName,new Request("http://localhost/actor-event",{method:"POST"}),actorEvent);
+                        if(response.status>=500)throw Error("Actor execution failed");
+                        const body=Buffer.from(await response.arrayBuffer());
+                        if(body.length>1024*1024)throw Error("Actor response too large");
+                        return {status:response.status,headers:[...response.headers],body:body.toString("base64")};
+                      });
+                    }
+                }) : undefined, event);
         } else {
+            if(preview||event)throw Error("Isolated Workerd required");
             // Trusted existing Deno functions only. No claim of isolation on the legacy adapter.
             const module = await import(`${workerPath}?t=${Date.now()}`);
             if (typeof module.default !== "function") throw new Error("Legacy Worker must export a function; configure Workerd for fetch handlers");
@@ -2559,20 +2667,7 @@ app.get("/pages/:project/*", async (c) => {
 
 app.all("/*", async (c) => {
   const host = c.req.header("host") || "";
-  if (!isAllowedAdminHost(host, config.domain)) {
-    const route = routeRegistry.resolve(host, c.req.path);
-    if (route) {
-      if (route.targetType === "worker") {
-        const name = route.targetName.replace(/\.ts$/, "");
-        const binding = bindingRegistry.getWorkerBindings(name);
-        if (["query","upload"].includes(name) || binding?.runtime !== "workerd" || binding.projectId !== route.projectId)
-          return c.notFound();
-        return executeWorker(name, c.req.raw);
-      }
-      if (route.targetType === "pages" && ["GET","HEAD"].includes(c.req.method)) return serveProjectFile(c, route.targetName, c.req.path);
-    }
-  }
-  if (isLocalhostMode || !["GET","HEAD"].includes(c.req.method)) {
+  if (isLocalhostMode || !host.toLowerCase().replace(/:\d+$/,"").endsWith("."+config.domain.toLowerCase()) || !["GET","HEAD"].includes(c.req.method)) {
     return c.notFound();
   }
 
@@ -2634,6 +2729,49 @@ if (isLocalhostMode) {
 }
 
 
+if(Deno.env.get("V8BOX_ENABLE_ACTOR_ALARMS")==="true"){
+ let busy=false;
+ setInterval(async()=>{
+  if(busy)return;busy=true;
+  try{
+   let dispatched=0;
+   for(const due of doStore.getDueAlarms()){
+    if(dispatched>=20)break;
+    const owner=bindingRegistry.list().find(r=>r.enabled&&r.runtime==="workerd"&&r.bindings.some(b=>b.type==="DURABLE_OBJECT"&&b.target===due.namespace));
+    const binding=owner?.bindings.find(b=>b.type==="DURABLE_OBJECT"&&b.target===due.namespace);
+    if(!owner||!binding)continue;
+    try{checkData(owner.projectId,binding);if(!owns(projectStore,owner.projectId,"workers",owner.workerName))continue;}catch{continue;}
+    dispatched++;
+    await doStore.runSerialized(due.namespace,due.objectId,async()=>{
+     if(doStore.getAlarm(due.namespace,due.objectId)!==due.scheduledAt)return;
+     const event:ActorEvent={kind:"alarm",binding:binding.name,objectId:due.objectId,className:binding.className!,scheduledTime:due.scheduledAt};
+     let ok=false;try{ok=(await executeWorker(owner.workerName,new Request("http://localhost/actor-alarm",{method:"POST"}),event)).ok;}catch{/* retry */}
+     if(ok)doStore.clearAlarmIf(due.namespace,due.objectId,due.scheduledAt);
+     else if(doStore.getAlarm(due.namespace,due.objectId)===due.scheduledAt)doStore.setAlarm(due.namespace,due.objectId,Date.now()+30000);
+    });
+   }
+  }finally{busy=false;}
+ },1000);
+}
+if(Deno.env.get("V8BOX_ENABLE_QUEUE_CONSUMERS")==="true"){
+    let tickRunning=false;
+    setInterval(async()=>{
+      if(tickRunning)return;tickRunning=true;
+      try{for(const binding of bindingRegistry.list()){
+        if(!binding.enabled||binding.runtime!=="workerd"||!owns(projectStore,binding.projectId,"workers",binding.workerName))continue;
+        for(const queue of binding.queueConsumers||[]){
+          try{checkData(binding.projectId,{name:"QUEUE",type:"QUEUE",target:queue});}catch{continue;}
+          const messages=queueStore.pull(queue,{batchSize:10,leaseMs:30000});if(!messages.length)continue;
+          let decisions:Record<string,string>={};let succeeded=false;
+          try{
+            const response=await executeWorker(binding.workerName,new Request("http://localhost/queue-event",{method:"POST"}),{kind:"queue",queue,messages:messages.map(m=>({id:m.id,body:m.body,attempts:m.attempts,timestamp:m.createdAt??Date.now()}))});
+            if(response.ok){decisions=await response.json();succeeded=true;}
+          }catch{/* retry on failure */}
+          for(const m of messages)try{if(succeeded&&decisions[m.id]!=="retry")queueStore.ack(m.id,m.leaseToken);else queueStore.nack(m.id,1000,m.leaseToken);}catch{/* expired lease recovers automatically */}
+        }
+      }}finally{tickRunning=false;}
+    },1000);
+}
 if (Deno.env.get("V8BOX_ENABLE_CRON") === "true") {
     setInterval(() => {
         const now = new Date();
@@ -2641,10 +2779,11 @@ if (Deno.env.get("V8BOX_ENABLE_CRON") === "true") {
             if (!cronRegistry.claim(job.id, now)) continue;
             const name = job.workerName.replace(/\.ts$/, "");
             if (["query", "upload"].includes(name)) { cronRegistry.markResult(job.id, "error"); continue; }
+            const runtime=bindingRegistry.getWorkerBindings(name);
             void executeWorker(name, new Request(`http://localhost/run/${name}`, {
                 method: "POST", headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ scheduledTime: now.toISOString(), cron: job.expression }),
-            })).then(r => cronRegistry.markResult(job.id, r.ok ? "success" : "error")).catch(() => cronRegistry.markResult(job.id, "error"));
+            }), runtime?.runtime==="workerd"&&runtime.cronMode==="scheduled"?{kind:"scheduled",scheduledTime:now.getTime(),cron:job.expression}:undefined).then(r => cronRegistry.markResult(job.id, r.ok ? "success" : "error")).catch(() => cronRegistry.markResult(job.id, "error"));
         }
     }, 5000);
 }

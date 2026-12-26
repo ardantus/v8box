@@ -9,6 +9,7 @@ services:
       - "${V8BOX_BIND_ADDRESS:-127.0.0.1}:8443:443/udp"  # HTTP/3
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile
+      - ./caddy-sites:/etc/caddy/sites:ro
       - caddy-data:/data
       - caddy-config:/config
     environment:
@@ -33,6 +34,9 @@ services:
       - GIT_WEBHOOK_SECRET=${GIT_WEBHOOK_SECRET:-}
       - TRUST_PROXY=true
       - V8BOX_ENABLE_CRON=${V8BOX_ENABLE_CRON:-false}
+      - V8BOX_ENABLE_QUEUE_CONSUMERS=${V8BOX_ENABLE_QUEUE_CONSUMERS:-false}
+      - V8BOX_ENABLE_ACTOR_ALARMS=${V8BOX_ENABLE_ACTOR_ALARMS:-false}
+      - V8BOX_ENABLE_PREVIEWS=${V8BOX_ENABLE_PREVIEWS:-false}
       - DOMAIN=${DOMAIN:-localhost}
       - LIBSQL_URL=http://libsql:8080
       - VALKEY_URL=redis://valkey:6379

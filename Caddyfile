@@ -2,7 +2,10 @@
 
 # HTTP endpoint for local/rootless setup
 http://{$DOMAIN:localhost}, http://*.{$DOMAIN:localhost} {
-	@root path /
+	@root {
+		path /
+		host {$DOMAIN:localhost} admin.{$DOMAIN:localhost}
+	}
 	redir @root /admin 302
 
 	# Localhost mode: keep Host as-is (admin/api/pages handled by app routes)
@@ -35,3 +38,6 @@ http://{$DOMAIN:localhost}, http://*.{$DOMAIN:localhost} {
 		output file /data/access.log
 	}
 }
+
+# Operator-reviewed custom route snippets (optional).
+import /etc/caddy/sites/*.caddy

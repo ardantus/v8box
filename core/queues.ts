@@ -11,6 +11,7 @@ export interface QueueMessage {
   maxRetries: number;
   status: "pending" | "leased" | "acked" | "dlq";
   leaseToken?: string;
+  createdAt?: number;
 }
 
 export class DurableQueueStore {
@@ -115,7 +116,7 @@ export class DurableQueueStore {
 
     const rows = this.db
       .prepare(`
-        SELECT id, queue, body, attempts, max_retries
+        SELECT id, queue, body, attempts, max_retries, created_at
         FROM queue_messages
         WHERE queue = ? AND status = 'pending' AND visible_at <= ?
         ORDER BY created_at ASC
@@ -127,6 +128,7 @@ export class DurableQueueStore {
         body: string;
         attempts: number;
         max_retries: number;
+        created_at: number;
       }>;
 
     const leased: QueueMessage[] = [];
@@ -144,7 +146,7 @@ export class DurableQueueStore {
         body: JSON.parse(row.body),
         attempts: row.attempts + 1,
         maxRetries: row.max_retries,
-        status: "leased", leaseToken,
+        status: "leased", leaseToken, createdAt:row.created_at,
       });
     }
     this.db.exec("COMMIT");

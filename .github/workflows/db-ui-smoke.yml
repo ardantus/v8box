@@ -29,8 +29,24 @@ jobs:
     env:
       ADMIN_PASSWORD: ci-disposable-password-2026
       DOMAIN: localhost
+      V8BOX_ENABLE_CRON: "true"
+      V8BOX_ENABLE_QUEUE_CONSUMERS: "true"
+      V8BOX_ENABLE_ACTOR_ALARMS: "true"
+      V8BOX_ENABLE_PREVIEWS: "true"
+      V8BOX_CI_STANDARD: "true"
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24.24.0"
+      - name: Prepare private TLS fixture
+        run: |
+          cat > caddy-sites/ci-fixture.caddy <<'EOF'
+          site.fixture.test {
+            tls internal
+            reverse_proxy v8box:8000
+          }
+          EOF
       - name: Start disposable stack
         run: docker compose up -d --build
       - name: Verify real dependency readiness
@@ -42,8 +58,12 @@ jobs:
           done
           docker compose ps
           exit 1
-      - name: Run authenticated database smoke test
-        run: bash scripts/test-db-ui.sh
+      - name: Run authenticated database and Worker integration
+        run: bash scripts/test-platform-integration.sh
+      - name: Verify custom hostname using Caddy private CA
+        run: |
+          docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt /tmp/v8box-ca.crt
+          test "$(curl -fsS --noproxy '*' --cacert /tmp/v8box-ca.crt --resolve site.fixture.test:8443:127.0.0.1 https://site.fixture.test:8443/)" = "version A"
       - name: Show logs on failure
         if: failure()
         run: docker compose logs --no-color --tail=150

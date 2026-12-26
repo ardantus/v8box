@@ -23,7 +23,7 @@ export interface RouteRecord {
   pattern: string;
   targetType: "worker" | "pages";
   targetName: string;
-  tlsMode: "local" | "caddy-auto" | "cloudflare";
+  tlsMode: "local" | "caddy-auto" | "caddy-internal" | "cloudflare";
   createdAt: string;
 }
 
@@ -154,9 +154,12 @@ export class RouteRegistry {
   }
 
   add(input: Omit<RouteRecord, "id" | "createdAt">): RouteRecord {
-    if (!/^[a-z0-9.-]+$/i.test(input.hostname)) {
+    if (input.hostname.length>253 || !input.hostname.includes(".") || !input.hostname.split(".").every(label=>/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label))) {
       throw new Error(`Invalid hostname: ${input.hostname}`);
     }
+    if(!["local","caddy-auto","caddy-internal","cloudflare"].includes(input.tlsMode)||!["worker","pages"].includes(input.targetType)||!/^\/(?!\/)[^?#\s]*$/.test(input.pattern)||input.pattern.includes("*")&&!input.pattern.endsWith("/*")||input.pattern.slice(0,-1).includes("*"))throw Error("Invalid route pattern or TLS mode");
+    if(this.list().some(r=>r.hostname.toLowerCase()===input.hostname.toLowerCase()&&r.tlsMode!==input.tlsMode))throw Error("Conflicting TLS mode for hostname");
+    if(this.list().some(r=>r.hostname.toLowerCase()===input.hostname.toLowerCase()&&r.pattern===input.pattern))throw Error("Duplicate custom route");
     const rec: RouteRecord = {
       ...input,
       id: crypto.randomUUID(),
@@ -179,7 +182,7 @@ export class RouteRegistry {
 
   resolve(hostname: string, reqPath: string): RouteRecord | null {
     const cleanHost = hostname.split(":")[0].toLowerCase();
-    for (const r of this.routes.values()) {
+    for (const r of this.list().sort((a,b)=>b.pattern.length-a.pattern.length)) {
       if (r.hostname.toLowerCase() !== cleanHost) continue;
       if (r.pattern === "/*" || reqPath === r.pattern || (r.pattern.endsWith("/*") && reqPath.startsWith(r.pattern.slice(0, -1)))) {
         return r;
@@ -187,4 +190,20 @@ export class RouteRegistry {
     }
     return null;
   }
+}
+
+/** Export only configuration; certificate issuance/reload remains an operator action. */
+export function renderCaddyRoutes(routes:RouteRecord[]):string {
+ const hosts=new Map<string,RouteRecord["tlsMode"]>();
+ for(const r of routes){
+   const host=r.hostname.toLowerCase();
+   if(host.length>253||!host.includes(".")||!host.split(".").every(label=>/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)))throw Error("Invalid saved hostname");
+   if(!["local","caddy-auto","caddy-internal","cloudflare"].includes(r.tlsMode))throw Error("Invalid saved TLS mode");
+   if(hosts.has(host)&&hosts.get(host)!==r.tlsMode)throw Error("Conflicting saved TLS mode");
+   hosts.set(host,r.tlsMode);
+ }
+ return "# Generated V8Box custom routes. Review before installing.\n"+[...hosts].map(([host,mode])=>{
+   const address=mode==="local"||mode==="cloudflare"?"http://"+host:host;
+   return [address+" {", ...(mode==="caddy-internal"?["  tls internal"]:[]),"  reverse_proxy v8box:8000 {","    header_up Host {host}","    header_up X-Forwarded-For {remote_host}","    header_up X-Forwarded-Proto {scheme}","  }","}"].join("\n");
+ }).join("\n\n")+"\n";
 }

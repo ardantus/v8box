@@ -6,6 +6,7 @@ export type BindingType =
   | "R2_BUCKET"
   | "KV_NAMESPACE"
   | "QUEUE"
+  | "DURABLE_OBJECT"
   | "ASSETS"
   | "SERVICE"
   | "ENV"
@@ -14,6 +15,7 @@ export type BindingType =
 export interface BindingDefinition {
   name: string;
   type: BindingType;
+  className?: string; // named export for durable object actor
   target: string; // resource ID, database name, bucket name, or env value
 }
 
@@ -25,7 +27,11 @@ export interface WorkerBindingsRecord {
   enabled: boolean;
   runtime?: "legacy-deno" | "workerd";
   allowEgress?: boolean;
+  allowWebSocket?: boolean;
   bindings: BindingDefinition[];
+  queueConsumers?: string[];
+  cronMode?: "http" | "scheduled";
+  previewBindings?: BindingDefinition[];
 }
 
 export class BindingRegistry {
@@ -72,6 +78,8 @@ export class BindingRegistry {
     return record;
   }
 
+  list(): WorkerBindingsRecord[] { return [...this.records.values()]; }
+
   getWorkerBindings(workerName: string): WorkerBindingsRecord | null {
     return this.records.get(workerName) || null;
   }
@@ -113,6 +121,7 @@ export function parseWranglerConfig(raw: string, format: "jsonc" | "toml"): Wran
       "r2_buckets",
       "kv_namespaces",
       "queues",
+      "durable_objects",
       "vars",
     ]);
 
@@ -136,6 +145,13 @@ export function parseWranglerConfig(raw: string, format: "jsonc" | "toml"): Wran
       if (kv.binding && kv.id) {
         bindings.push({ name: kv.binding, type: "KV_NAMESPACE", target: kv.id });
       }
+    }
+    for (const q of ((obj.queues as any)?.producers || [])) {
+      if (q.binding && q.queue) bindings.push({name:q.binding,type:"QUEUE",target:q.queue});
+    }
+    for (const d of ((obj.durable_objects as any)?.bindings || [])) {
+      if(d.name&&d.class_name&&!d.script_name)bindings.push({name:d.name,type:"DURABLE_OBJECT",target:d.name,className:d.class_name});
+      else diagnostics.push("Cross-script durable objects not supported");
     }
     for (const [k, v] of Object.entries((obj.vars as Record<string, string> | undefined) || {})) {
       bindings.push({ name: k, type: "ENV", target: String(v) });

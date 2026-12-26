@@ -126,6 +126,18 @@ export class DurableObjectStore {
       .run(namespace, objectId);
   }
 
+  getAlarm(namespace:string, objectId:string):number|null {
+    const row=this.db.prepare("SELECT scheduled_at FROM do_alarms WHERE namespace=? AND object_id=?").get(namespace,objectId) as {scheduled_at:number}|undefined;
+    return row?.scheduled_at??null;
+  }
+  // Delete only the alarm that was dispatched; never remove a newly scheduled one.
+  clearAlarmIf(namespace:string,objectId:string,scheduledAt:number):void {
+    this.db.prepare("DELETE FROM do_alarms WHERE namespace=? AND object_id=? AND scheduled_at=?").run(namespace,objectId,scheduledAt);
+  }
+  listState(namespace:string,objectId:string,prefix:string,limit:number):[string,unknown][] {
+    return (this.db.prepare("SELECT key,value FROM do_state WHERE namespace=? AND object_id=? AND substr(key,1,length(?))=? ORDER BY key LIMIT ?").all(namespace,objectId,prefix,prefix,limit) as {key:string,value:string}[]).map(r=>[r.key,JSON.parse(r.value)]);
+  }
+
   listObjects(namespace?: string): Array<{ namespace: string; objectId: string; keys: number }> {
     const sql = namespace
       ? "SELECT namespace, object_id, COUNT(*) AS keys FROM do_state WHERE namespace = ? GROUP BY namespace, object_id"

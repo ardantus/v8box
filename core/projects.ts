@@ -9,6 +9,7 @@ export type ResourceKind =
   | "buckets"
   | "kvNamespaces"
   | "queues"
+  | "durableObjects"
   | "domains";
 
 export interface ProjectResources {
@@ -18,6 +19,7 @@ export interface ProjectResources {
   buckets: string[];
   kvNamespaces: string[];
   queues: string[];
+  durableObjects: string[];
   domains: string[];
 }
 
@@ -58,6 +60,7 @@ function emptyResources(): ProjectResources {
     buckets: [],
     kvNamespaces: [],
     queues: [],
+    durableObjects: [],
     domains: [],
   };
 }
@@ -80,7 +83,7 @@ export class ProjectStore {
     try {
       const raw = JSON.parse(fs.readFileSync(this.filePath, "utf8")) as ProjectRecord[];
       for (const p of raw) {
-        if (p && p.id) this.projects.set(p.id, p);
+        if (p && p.id) this.projects.set(p.id, {...p,resources:{...emptyResources(),...p.resources}});
       }
     } catch {
       // Preserve empty map if unreadable

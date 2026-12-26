@@ -602,7 +602,11 @@ export function renderWorkerEditorPage(
             <div class="v8-field"><label class="v8-label" for="runtimeKind">Runtime</label><select class="v8-input" id="runtimeKind"><option value="legacy-deno">Legacy Deno (trusted code)</option><option value="workerd">Workerd (isolated fetch handler)</option></select></div>
             <div class="v8-field"><label class="v8-label" for="compatDate">Compatibility date</label><input type="date" id="compatDate" class="v8-input"></div>
             <div class="v8-field"><label class="v8-label" for="runtimeProject">Project ID</label><input id="runtimeProject" class="v8-input" value="default"></div>
-            <div class="v8-field"><label class="v8-label" for="runtimeBindings">ENV values / SECRETS key references (JSON)</label><textarea id="runtimeBindings" class="v8-input" rows="4">[]</textarea></div>
+            <div class="v8-field"><label class="v8-label" for="runtimeBindings">Bindings (JSON: ENV, SECRETS, DB, KV_NAMESPACE, R2_BUCKET, QUEUE, DURABLE_OBJECT with className)</label><textarea id="runtimeBindings" class="v8-input" rows="4">[]</textarea></div>
+            <div class="v8-field"><label class="v8-label" for="runtimeCron">Cron mode</label><select id="runtimeCron" class="v8-input"><option value="http">Legacy HTTP</option><option value="scheduled">Scheduled handler</option></select></div>
+            <div class="v8-field"><label class="v8-label" for="runtimePreview">Development preview bindings (ENV/SECRETS JSON)</label><textarea id="runtimePreview" class="v8-input" rows="3">[]</textarea></div>
+            <div class="v8-field"><label class="v8-label" for="runtimeQueues">Queue consumers (JSON array; requires opt-in scheduler)</label><input id="runtimeQueues" class="v8-input" value="[]"></div>
+            <label><input type="checkbox" id="runtimeSocket"> Allow bounded WebSocket connections (60 s max)</label><br>
             <label><input type="checkbox" id="runtimeEgress"> Allow public network requests</label>
             <button type="button" class="v8-btn v8-btn-primary mt-3" onclick="saveRuntime()">Save Runtime</button>
             <p id="runtimeResult" class="text-xs text-muted"></p>
@@ -652,11 +656,15 @@ export function renderWorkerEditorPage(
       document.getElementById('runtimeProject').value=v.projectId||'default';
       document.getElementById('runtimeBindings').value=JSON.stringify(v.bindings||[],null,2);
       document.getElementById('runtimeEgress').checked=v.allowEgress===true;
+      document.getElementById('runtimeSocket').checked=v.allowWebSocket===true;
+      document.getElementById('runtimeQueues').value=JSON.stringify(v.queueConsumers||[]);
+      document.getElementById('runtimeCron').value=v.cronMode||'http';
+      document.getElementById('runtimePreview').value=JSON.stringify(v.previewBindings||[],null,2);
     }
     async function saveRuntime() {
       const msg=document.getElementById('runtimeResult');
       try {
-        const r=await fetch('/admin/api/workers/${name}/runtime',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({runtime:document.getElementById('runtimeKind').value,compatibilityDate:document.getElementById('compatDate').value,projectId:document.getElementById('runtimeProject').value,bindings:JSON.parse(document.getElementById('runtimeBindings').value),allowEgress:document.getElementById('runtimeEgress').checked})});
+        const r=await fetch('/admin/api/workers/${name}/runtime',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({runtime:document.getElementById('runtimeKind').value,compatibilityDate:document.getElementById('compatDate').value,projectId:document.getElementById('runtimeProject').value,bindings:JSON.parse(document.getElementById('runtimeBindings').value),queueConsumers:JSON.parse(document.getElementById('runtimeQueues').value),cronMode:document.getElementById('runtimeCron').value,previewBindings:JSON.parse(document.getElementById('runtimePreview').value),allowWebSocket:document.getElementById('runtimeSocket').checked,allowEgress:document.getElementById('runtimeEgress').checked})});
         const d=await r.json();msg.textContent=d.success?'Runtime settings saved':d.error;
       }catch(e){msg.textContent=String(e);}
     }
@@ -950,6 +958,14 @@ export function renderDatabaseExplorerPage(hostname?: string): string {
     </div>
 
     <div id="dbMessage" class="mb-4"></div>
+    <section class="v8-card mb-5"><div class="v8-card-header"><h2 class="v8-card-title">Worker D1 database (isolated SQLite)</h2></div><div class="v8-card-body">
+      <p class="text-sm text-muted">Use the exact DB binding target. This database is separate from the legacy LibSQL explorer below.</p>
+      <div class="v8-grid v8-grid-2"><input id="d1Name" class="v8-input" placeholder="Database binding target"><input id="d1Project" class="v8-input" value="default" placeholder="Project ID"></div>
+      <textarea id="d1Query" class="v8-input mt-3" rows="3" placeholder="SELECT name FROM sqlite_master"></textarea>
+      <input id="d1Params" class="v8-input mt-3" value="[]" placeholder="Parameter array (JSON)">
+      <button type="button" class="v8-btn v8-btn-primary mt-3" onclick="runD1()">Execute statement</button>
+      <pre id="d1Result" class="v8-mono text-xs" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre>
+    </div></section>
 
     <div class="v8-grid v8-grid-2 mb-5">
       <section class="v8-card">
@@ -1084,6 +1100,12 @@ export function renderDatabaseExplorerPage(hostname?: string): string {
   `;
 
   const scripts = `<script>
+    async function runD1(){
+      const out=document.getElementById('d1Result'),name=document.getElementById('d1Name').value.trim(),sql=document.getElementById('d1Query').value;
+      if(!name||!sql.trim()){out.textContent='Database name and SQL are required';return;}
+      try{const r=await fetch('/admin/api/d1/'+encodeURIComponent(name)+'/query',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({projectId:document.getElementById('d1Project').value,statements:[{sql,params:JSON.parse(document.getElementById('d1Params').value)}]})});out.textContent=JSON.stringify(await r.json(),null,2);}catch(e){out.textContent=e.message;}
+    }
+
     function getActiveDatabase() {
       const selected = document.getElementById('databaseSelect');
       if (!selected || !selected.value) return 'global';

@@ -5,6 +5,8 @@ import process from "node:process";
 import os from "node:os";
 import { spawn } from "node:child_process";
 import ts from "typescript";
+import { openBridge, type DataDispatch } from "./binding-bridge.ts";
+import { wrapperSource } from "./workerd-wrapper.ts";
 
 export type RuntimeKind = "workerd" | "legacy-deno";
 
@@ -17,6 +19,8 @@ export interface WorkerRuntimeConfig {
   timeoutMs?: number;
   maxMemoryMb?: number;
   allowEgress?: boolean;
+  allowWebSocket?: boolean;
+  bridge?: {address:string;token:string};
   bindings?: Record<string, { type: string; value?: string; target?: string }>;
 }
 
@@ -48,22 +52,25 @@ export function generateWorkerdCapnp(cfg: WorkerRuntimeConfig, listenPort = 8787
     .filter(([, b]) => b.type === "ENV" || b.type === "SECRETS")
     .map(([key], index) => `    (name = ${JSON.stringify(key)}, fromEnvironment = "V8BOX_BINDING_${index}")`)
     .join(",\n");
+  const bridgeBinding = cfg.bridge ? '(name = "__V8BOX_BRIDGE", service = "bindingBridge")' : "";
+  const bridgeService = cfg.bridge ? `(name = "bindingBridge", external = (address = ${JSON.stringify(cfg.bridge.address)}, http = ())),` : "";
   return `using Workerd = import "/workerd/workerd.capnp";
 const config :Workerd.Config = (
   services = [
     (name = "${safeName}", worker = .workerService),
     (name = "outbound", network = (allow = ${cfg.allowEgress ? '["public"]' : '[]'})),
+    ${bridgeService}
   ],
   sockets = [(name = "http", address = "127.0.0.1:${listenPort}", http = (), service = "${safeName}")],
 );
 const workerService :Workerd.Worker = (
-  modules = [(name = "worker.mjs", esModule = embed ${JSON.stringify(cfg.entrypointPath)})],
+  modules = [(name = "worker.mjs", esModule = embed ${JSON.stringify(cfg.entrypointPath)})${cfg.bridge ? ' , (name = "user.mjs", esModule = embed "user.mjs")' : ""}],
   compatibilityDate = "${cfg.compatibilityDate}",
   compatibilityFlags = [${flags}],
   globalOutbound = "outbound",
   limits = (memoryMb = ${cfg.maxMemoryMb ?? 64}),
   bindings = [
-${envBindings}
+${[envBindings,bridgeBinding].filter(Boolean).join(",\n")}
   ]
 );
 `;
@@ -93,7 +100,7 @@ export class WorkerdRuntimeManager implements WorkerRuntimeAdapter {
     if (cfg.maxMemoryMb !== undefined && (!Number.isInteger(cfg.maxMemoryMb) || cfg.maxMemoryMb < 16 || cfg.maxMemoryMb > 512)) {
       return { ok: false, error: "maxMemoryMb must be an integer between 16 and 512" };
     }
-    if (Object.keys(cfg.bindings || {}).some(k => !/^[A-Z_][A-Z0-9_]*$/i.test(k))) return { ok: false, error: "Invalid binding name" };
+    if (Object.keys(cfg.bindings || {}).some(k => k==="__V8BOX_BRIDGE" || !/^[A-Z_][A-Z0-9_]*$/i.test(k))) return { ok: false, error: "Invalid binding name" };
     return { ok: true };
   }
 
@@ -111,34 +118,50 @@ export class WorkerdRuntimeManager implements WorkerRuntimeAdapter {
   }
 
   /** One bounded isolated invocation. No control-plane environment, cookie, or filesystem binding. */
-  async execute(cfg: WorkerRuntimeConfig, source: string, request: Request): Promise<Response> {
+  async execute(cfg: WorkerRuntimeConfig, source: string, request: Request, dispatch?:DataDispatch, event?:unknown): Promise<Response> {
     if (this.active >= 8) return new Response("Worker concurrency limit reached", { status: 503 });
     const checked = this.validateConfig(cfg);
     if (!checked.ok) throw new Error(checked.error);
     const bindings = Object.values(cfg.bindings || {});
-    if (bindings.some(b => b.type !== "ENV" && b.type !== "SECRETS"))
-      throw new Error("This Workerd adapter supports ENV and SECRETS bindings only; other bindings are not implemented");
+    if (bindings.some(b => !["ENV","SECRETS","DB","KV_NAMESPACE","R2_BUCKET","QUEUE","DURABLE_OBJECT"].includes(b.type))) throw new Error("Unsupported binding");
+    if (bindings.some(b => !["ENV","SECRETS"].includes(b.type)) && !dispatch) throw new Error("Data bindings require dispatcher");
     if (!fs.existsSync(this.binaryPath)) throw new Error("Workerd binary unavailable");
     if (Buffer.byteLength(source) > 1024 * 1024) throw new Error("Worker source exceeds 1 MiB");
     this.active++;
     let dir: string | undefined;
     let child: ReturnType<typeof spawn> | undefined;
+    let bridge: Awaited<ReturnType<typeof openBridge>> | undefined;
+    let socketOwned=false;
     const abort = new AbortController();
     const timer = setTimeout(() => abort.abort(), cfg.timeoutMs ?? 10000);
+    let cleaned=false;
+    const cleanup=()=>{
+      if(cleaned)return;cleaned=true;
+      clearTimeout(timer);
+      bridge?.close();
+      if (child && child.exitCode === null) child.kill("SIGKILL");
+      if (dir) fs.rmSync(dir, { recursive: true, force: true });
+      this.active--;
+    };
     try {
       dir = fs.mkdtempSync(path.join(os.tmpdir(), "v8box-workerd-"));
       const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 }, reportDiagnostics: true });
       if (code.diagnostics?.some(d => d.category === ts.DiagnosticCategory.Error))
         throw new Error("Worker TypeScript could not be transpiled");
-      fs.writeFileSync(path.join(dir, "worker.mjs"), code.outputText, { mode: 0o600 });
-      fs.writeFileSync(path.join(dir, "config.capnp"), this.generateConfig({ ...cfg, entrypointPath: "worker.mjs" }, 0), { mode: 0o600 });
+      if (dispatch || event) {
+        bridge = await openBridge(dispatch || (async()=>{throw Error("No data binding")}));
+        fs.writeFileSync(path.join(dir,"user.mjs"),code.outputText,{mode:0o600});
+        fs.writeFileSync(path.join(dir,"worker.mjs"),wrapperSource(cfg.bindings||{},bridge.token,event),{mode:0o600});
+      } else fs.writeFileSync(path.join(dir, "worker.mjs"), code.outputText, { mode: 0o600 });
+      fs.writeFileSync(path.join(dir, "config.capnp"), this.generateConfig({ ...cfg, entrypointPath: "worker.mjs", bridge }, 0), { mode: 0o600 });
       const env: Record<string, string> = { PATH: process.env.PATH || "/usr/bin:/bin" };
-      bindings.forEach((b, i) => env[`V8BOX_BINDING_${i}`] = b.value ?? "");
+      bindings.filter(b=>b.type==="ENV"||b.type==="SECRETS").forEach((b, i) => env[`V8BOX_BINDING_${i}`] = b.value ?? "");
       child = spawn(path.resolve(this.binaryPath), ["serve", path.join(dir, "config.capnp"), "--control-fd", "1"], { env, stdio: ["ignore", "pipe", "ignore"] });
       const proc = child;
       const port = await new Promise<number>((resolve, reject) => {
         let buf = "";
         const fail = () => reject(new Error("Workerd startup timed out"));
+        if(abort.signal.aborted)return fail();
         abort.signal.addEventListener("abort", fail, { once: true });
         proc.on("error", () => reject(new Error("Workerd failed to start")));
         proc.on("exit", () => reject(new Error("Workerd exited before becoming ready")));
@@ -161,6 +184,11 @@ export class WorkerdRuntimeManager implements WorkerRuntimeAdapter {
         if (filtered) headers.set("cookie", filtered); else headers.delete("cookie");
       }
       const url = new URL(request.url);
+      if(request.headers.get("upgrade")?.toLowerCase()==="websocket"){
+        if(!cfg.allowWebSocket||event||typeof Deno==="undefined")return new Response("WebSocket is disabled",{status:426});
+        const result=await proxySocket(request,port,url,headers,abort.signal,cleanup);
+        clearTimeout(timer);socketOwned=true;return result;
+      }
       const body = ["GET", "HEAD"].includes(request.method) ? undefined : await readBounded(request.body, 8 * 1024 * 1024);
       const resp = await fetch(`http://127.0.0.1:${port}${url.pathname}${url.search}`, { method: request.method, headers, body, redirect: "manual", signal: abort.signal });
       const responseBody = await readBounded(resp.body, 8 * 1024 * 1024);
@@ -171,10 +199,7 @@ export class WorkerdRuntimeManager implements WorkerRuntimeAdapter {
       if (abort.signal.aborted) return new Response("Worker execution timed out", { status: 504 });
       throw err;
     } finally {
-      clearTimeout(timer);
-      if (child && child.exitCode === null) child.kill("SIGKILL");
-      if (dir) fs.rmSync(dir, { recursive: true, force: true });
-      this.active--;
+      if(!socketOwned)cleanup();
     }
   }
 
@@ -233,4 +258,46 @@ async function readBounded(stream: ReadableStream<Uint8Array> | null, max: numbe
   let offset = 0;
   for (const c of chunks) { result.set(c, offset); offset += c.length; }
   return result;
+}
+
+
+// Bounded, non-hibernating WebSocket proxy for explicitly opted-in Workers.
+// Actor socket hibernation and arbitrary upgrade protocols are not supported.
+async function proxySocket(request:Request,port:number,url:URL,headers:Headers,signal:AbortSignal,cleanup:()=>void):Promise<Response>{
+  const offered=(request.headers.get("sec-websocket-protocol")||"").split(",").map(x=>x.trim()).filter(Boolean);
+  for(const h of ["upgrade","connection","sec-websocket-key","sec-websocket-version","sec-websocket-extensions","sec-websocket-protocol"])headers.delete(h);
+  const upstream=new WebSocket(`ws://127.0.0.1:${port}${url.pathname}${url.search}`,{protocols:offered,headers} as any);
+  upstream.binaryType="arraybuffer";
+  try{
+    await new Promise<void>((resolve,reject)=>{
+      const fail=()=>{try{upstream.close();}catch{}reject(Error("WebSocket upstream unavailable"));};
+      signal.addEventListener("abort",fail,{once:true});
+      upstream.addEventListener("error",fail,{once:true});
+      upstream.addEventListener("close",fail,{once:true});
+      upstream.addEventListener("open",()=>{signal.removeEventListener("abort",fail);upstream.removeEventListener("error",fail);upstream.removeEventListener("close",fail);resolve();},{once:true});
+    });
+    const {socket,response}=Deno.upgradeWebSocket(request,{protocol:upstream.protocol||undefined,idleTimeout:30});
+    socket.binaryType="arraybuffer";
+    let closed=false,opened=false;const queued:(string|ArrayBuffer)[]=[];let queuedBytes=0;
+    const byteLength=(v:string|ArrayBuffer)=>typeof v==="string"?Buffer.byteLength(v):v.byteLength;
+    const close=(code=1000)=>{
+      if(closed)return;closed=true;clearTimeout(lifetime);
+      for(const ws of [socket,upstream])try{ws.close(code);}catch{}
+      cleanup();
+    };
+    const lifetime=setTimeout(()=>close(1000),60_000);
+    const forward=(to:WebSocket,data:string|ArrayBuffer)=>{
+      if(byteLength(data)>1024*1024||to.bufferedAmount>1024*1024){close(1009);return;}
+      try{to.send(data);}catch{close(1011);}
+    };
+    socket.onopen=()=>{opened=true;for(const data of queued)forward(socket,data);queued.length=0;};
+    socket.onmessage=e=>forward(upstream,e.data);
+    upstream.onmessage=e=>{
+      if(opened)forward(socket,e.data);
+      else {queuedBytes+=byteLength(e.data);if(queuedBytes>1024*1024)close(1009);else queued.push(e.data);}
+    };
+    socket.onclose=()=>close();upstream.onclose=()=>close();
+    socket.onerror=()=>close(1011);upstream.onerror=()=>close(1011);
+    return response;
+  }catch(e){try{upstream.close();}catch{}throw e;}
 }

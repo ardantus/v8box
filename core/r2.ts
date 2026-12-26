@@ -38,6 +38,16 @@ export class LocalR2Bucket {
     if (!target.startsWith(this.rootDir + path.sep)) {
       throw new Error(`Path traversal blocked for key: ${key}`);
     }
+    // Keep local object storage inside its real bucket, including metadata.
+    if (fs.lstatSync(this.rootDir).isSymbolicLink()) throw Error("Unsafe bucket");
+    const rejectLink=(filename:string)=>{try{if(fs.lstatSync(filename).isSymbolicLink())throw Error("Unsafe object path");}catch(e:any){if(e.code!=="ENOENT")throw e;}};
+    let cursor=this.rootDir;
+    for(const part of path.relative(this.rootDir,target).split(path.sep)){
+      cursor=path.join(cursor,part);
+      rejectLink(cursor);
+    }
+    const meta=target+".v8meta.json";
+    rejectLink(meta);
     return target;
   }
 
@@ -109,13 +119,14 @@ export class LocalR2Bucket {
     const walk = (dir: string) => {
       for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
         const full = path.join(dir, entry.name);
+        if(entry.isSymbolicLink())continue;
         if (entry.isDirectory()) {
           walk(full);
         } else if (!entry.name.endsWith(".v8meta.json")) {
           const rel = path.relative(this.rootDir, full).replaceAll(path.sep, "/");
           if (rel.startsWith(prefix)) {
             const mp = this.metaPath(full);
-            if (fs.existsSync(mp)) {
+            if (fs.existsSync(mp)&&!fs.lstatSync(mp).isSymbolicLink()) {
               objects.push(JSON.parse(fs.readFileSync(mp, "utf8")) as R2ObjectMeta);
             } else {
               const stat = fs.statSync(full);
