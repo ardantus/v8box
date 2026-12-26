@@ -246,14 +246,37 @@ export function renderObservabilityPage(summary: { totalRequests: number; errorC
 }
 
 export function renderDeploymentsPage(deployments: DeploymentRecord[], hostname?: string): string {
+  const formHtml = `<section class="v8-card mb-5"><div class="v8-card-header"><h2 class="v8-card-title">${icon("upload", 15)}Create Versioned Deployment Snapshot</h2></div><div class="v8-card-body"><div class="v8-grid v8-grid-4" style="align-items:end;"><input id="dpTarget" class="v8-input v8-mono" placeholder="hello.ts"><select id="dpType" class="v8-select"><option value="worker">worker</option><option value="pages">pages</option></select><select id="dpEnv" class="v8-select"><option value="production">production</option><option value="preview">preview</option></select><button type="button" onclick="createDep()" class="v8-btn v8-btn-primary">Create Snapshot</button></div></div></section>`;
+  const scripts = `<script>
+    async function createDep(){const targetName=document.getElementById('dpTarget').value.trim(),targetType=document.getElementById('dpType').value,environment=document.getElementById('dpEnv').value;if(!targetName)return alert('Target name required (e.g. hello.ts)');const r=await fetch('/admin/api/deployments',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({projectId:'default',targetName,targetType,environment})});const d=await r.json();if(d.success)location.reload();else alert(d.error);}
+    async function rollbackDep(id){if(!confirm('Rollback to this deployment version?'))return;const r=await fetch('/admin/api/deployments/'+id+'/rollback',{method:'POST'});const d=await r.json();if(d.success)location.reload();else alert(d.error);}
+  </script>`;
   return renderSimpleTablePage({
     title: "Deployments",
-    desc: "Immutable deployment versions with checksums, preview promotion, and rollback.",
+    desc: "Immutable deployment versions with checksums, preview promotion, and atomic rollback. Auto-recorded on Worker save & Pages upload.",
     activeNav: "deployments",
     section: "Platform Management",
-    columns: ["Target", "Version", "Env", "Checksum", "Status", "Created"],
-    rowsHtml: deployments.map((d) => `<tr><td class="v8-mono"><strong>${escapeHtml(d.targetName)}</strong></td><td>v${d.version}</td><td><span class="v8-badge v8-badge-info">${escapeHtml(d.environment)}</span></td><td class="v8-mono text-xs">${escapeHtml(d.checksum.slice(0, 12))}</td><td><span class="v8-badge ${d.status === "active" ? "v8-badge-success" : "v8-badge-neutral"}">${escapeHtml(d.status)}</span></td><td class="text-xs text-muted">${escapeHtml(d.createdAt.slice(0, 16).replace("T", " "))}</td></tr>`).join(""),
-    emptyTitle: "No versioned deployments recorded yet",
+    extraTopHtml: formHtml,
+    scripts,
+    columns: ["Target", "Version", "Env", "Checksum", "Status", "Created", "Actions"],
+    rowsHtml: deployments.map((d) => `<tr><td class="v8-mono"><strong>${escapeHtml(d.targetName)}</strong></td><td>v${d.version}</td><td><span class="v8-badge v8-badge-info">${escapeHtml(d.environment)}</span></td><td class="v8-mono text-xs">${escapeHtml(d.checksum.slice(0, 12))}</td><td><span class="v8-badge ${d.status === "active" ? "v8-badge-success" : "v8-badge-neutral"}">${escapeHtml(d.status)}</span></td><td class="text-xs text-muted">${escapeHtml(d.createdAt.slice(0, 16).replace("T", " "))}</td><td>${d.status === "active" ? '<span class="text-xs text-muted">Active</span>' : `<button type="button" onclick="rollbackDep('${escapeHtml(d.id)}')" class="v8-btn v8-btn-sm">Rollback</button>`}</td></tr>`).join(""),
+    emptyTitle: "No versioned deployments yet — save a Worker or create a snapshot above",
+    hostname,
+  });
+}
+
+export function renderSystemSettingsPage(
+  settings: Array<{ key: string; value: string; category: string }>,
+  hostname?: string,
+): string {
+  return renderSimpleTablePage({
+    title: "System Settings",
+    desc: "Active V8Box Private Edition runtime, storage, and security configuration (read from environment).",
+    activeNav: "settings",
+    section: "Platform Management",
+    columns: ["Category", "Setting", "Active Value"],
+    rowsHtml: settings.map((s) => `<tr><td><span class="v8-badge v8-badge-neutral">${escapeHtml(s.category)}</span></td><td><strong>${escapeHtml(s.key)}</strong></td><td class="v8-mono text-sm">${escapeHtml(s.value)}</td></tr>`).join(""),
+    emptyTitle: "No settings available",
     hostname,
   });
 }

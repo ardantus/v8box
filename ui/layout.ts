@@ -94,6 +94,7 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { id: "deployments", label: "Deployments", icon: "upload", href: "/admin/deployments" },
       { id: "backup", label: "Backup & Restore", icon: "hard-drive", href: "/admin/backups" },
+      { id: "settings", label: "System Settings", icon: "settings", href: "/admin/settings" },
     ],
   },
 ];

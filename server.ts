@@ -86,6 +86,7 @@ import {
     renderWorkersAiPage,
     renderBrowserAutomationPage,
     renderUsersPage,
+    renderSystemSettingsPage,
 } from "./ui/platform-pages.ts";
 
 // ============================================================================
@@ -1039,6 +1040,51 @@ app.get("/admin/secrets", adminAuth, (c) => c.html(renderSecretsPage(secretStore
 app.get("/admin/audit", adminAuth, (c) => c.html(renderAuditPage(auditLogger.recent(50), c.get("hostname") || "")));
 app.get("/admin/observability", adminAuth, (c) => c.html(renderObservabilityPage(telemetryStore.summarize(), telemetryStore.recent(50), c.get("hostname") || "")));
 app.get("/admin/deployments", adminAuth, (c) => c.html(renderDeploymentsPage(deploymentStore.list(), c.get("hostname") || "")));
+
+app.post("/admin/api/deployments", adminAuth, async (c) => {
+    try {
+        const p = await parseRequestPayload(c);
+        const targetName = String(p.targetName || "").trim();
+        const targetType = (String(p.targetType || "worker") as "worker" | "pages");
+        const environment = (String(p.environment || "production") as "preview" | "production");
+        if (!targetName) return c.json<ApiResponse>({ success: false, error: "targetName is required" }, 400);
+        let content = `snapshot:${targetType}:${targetName}:${new Date().toISOString()}`;
+        if (targetType === "worker" && await exists(`./functions/${targetName}`)) {
+            content = await Deno.readTextFile(`./functions/${targetName}`);
+        }
+        const dep = deploymentStore.create({
+            projectId: String(p.projectId || "default"),
+            targetType,
+            targetName,
+            content,
+            environment,
+            creator: String(c.get("actor") || "admin"),
+        });
+        return c.json<ApiResponse>({ success: true, data: { deployment: dep } }, 201);
+    } catch (e) { return c.json<ApiResponse>({ success: false, error: String(e) }, 400); }
+});
+
+app.post("/admin/api/deployments/:id/rollback", adminAuth, (c) => {
+    try {
+        const dep = deploymentStore.rollback(c.req.param("id"));
+        auditLogger.record({ actor: String(c.get("actor") || "admin"), action: "deployment.rollback", resource: `${dep.targetName}:v${dep.version}`, status: "success" });
+        return c.json<ApiResponse>({ success: true, data: { deployment: dep } });
+    } catch (e) { return c.json<ApiResponse>({ success: false, error: String(e) }, 400); }
+});
+
+app.get("/admin/settings", adminAuth, async (c) => {
+    const workerd = await workerdManager.health();
+    return c.html(renderSystemSettingsPage([
+        { category: "Runtime", key: "Domain", value: config.domain },
+        { category: "Runtime", key: "Port", value: String(config.port) },
+        { category: "Runtime", key: "Workerd Status", value: `${workerd.status} (${workerd.binaryPath})` },
+        { category: "Data", key: "LibSQL URL", value: config.libsqlUrl },
+        { category: "Data", key: "Valkey URL", value: config.valkeyUrl },
+        { category: "Data", key: "S3 Endpoint", value: config.s3Endpoint },
+        { category: "Storage", key: "Default S3 Bucket", value: config.s3DefaultBucket },
+        { category: "Security", key: "Auth Mode", value: "Multi-User (scrypt + 256-bit sessions)" },
+    ], c.get("hostname") || ""));
+});
 app.get("/admin/backups", adminAuth, (c) => c.html(renderBackupsPage(backupManager.listBackups(), c.get("hostname") || "")));
 app.get("/admin/workflows", adminAuth, (c) => c.html(renderWorkflowsPage(workflowEngine.list(), c.get("hostname") || "")));
 app.get("/admin/containers", adminAuth, (c) => c.html(renderContainersPage(containerRegistry.list(), c.get("hostname") || "")));
@@ -1083,6 +1129,15 @@ app.post("/admin/worker/:name", adminAuth, async (c) => {
 
     await ensureDir("./functions");
     await Deno.writeTextFile(`./functions/${name}`, code);
+
+    // M13: Record immutable versioned deployment on Worker save
+    deploymentStore.create({
+        projectId: "default",
+        targetType: "worker",
+        targetName: name,
+        content: code,
+        creator: String(c.get("actor") || "admin"),
+    });
 
     return c.json<ApiResponse>({ success: true });
 });

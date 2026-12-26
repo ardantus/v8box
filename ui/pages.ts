@@ -542,6 +542,26 @@ export function renderWorkerEditorPage(
     </div>
 
     <div id="tab-settings" class="worker-tab-panel" style="display:none;">
+      <div class="v8-grid v8-grid-2 mb-5">
+        <div class="v8-card">
+          <div class="v8-card-header"><h3 class="v8-card-title">${icon("settings", 15)}Runtime Configuration</h3></div>
+          <div class="v8-card-body">
+            <div class="v8-field"><div class="v8-label">Worker File</div><div class="v8-mono text-sm">functions/${escapeHtml(name)}</div></div>
+            <div class="v8-field"><div class="v8-label">HTTP Endpoint</div><div class="v8-mono text-sm">${escapeHtml(endpointDisplay)}</div></div>
+            <div class="v8-field" style="margin-bottom:0;"><div class="v8-label">Runtime</div><span class="v8-badge v8-badge-info">Deno V8 / Workerd-compatible</span></div>
+          </div>
+        </div>
+        <div class="v8-card">
+          <div class="v8-card-header"><h3 class="v8-card-title">${icon("layers", 15)}Connected Platform Services</h3></div>
+          <div class="v8-card-body flex flex-wrap gap-2">
+            <a href="/admin/deployments" class="v8-btn v8-btn-sm">${icon("upload", 13)}Deployment History</a>
+            <a href="/admin/secrets" class="v8-btn v8-btn-sm">${icon("shield", 13)}Manage Secrets</a>
+            <a href="/admin/cron" class="v8-btn v8-btn-sm">${icon("clock", 13)}Cron Triggers</a>
+            <a href="/admin/routes" class="v8-btn v8-btn-sm">${icon("globe", 13)}Custom Routes</a>
+            <a href="/admin/observability" class="v8-btn v8-btn-sm">${icon("activity", 13)}Logs & Metrics</a>
+          </div>
+        </div>
+      </div>
       <div class="v8-card">
         <div class="v8-card-header"><h3 class="v8-card-title">Danger Zone</h3></div>
         <div class="v8-card-body flex items-center justify-between flex-wrap gap-3">
