@@ -7,7 +7,7 @@ import type { DeploymentRecord } from "../core/deployments.ts";
 import type { BackupManifest } from "../core/backup.ts";
 import type { AuditEvent } from "../core/security.ts";
 import type { TelemetryEvent } from "../core/observability.ts";
-import type { WorkflowRunRecord, ContainerWorkload, AiProviderConfig, BrowserJobRecord } from "../core/advanced.ts";
+import type { WorkflowRunRecord, ContainerWorkload, SafeAiProviderConfig, BrowserJobRecord } from "../core/advanced.ts";
 import type { SafeUserRecord } from "../core/users.ts";
 
 export function renderProjectsPage(projects: ProjectRecord[], hostname?: string): string {
@@ -358,32 +358,113 @@ export function renderVectorPage(namespaces: Array<{ namespace: string; count: n
   });
 }
 
-export function renderAiGatewayPage(providers: AiProviderConfig[], hostname?: string): string {
-  const formHtml = `<section class="v8-card mb-5"><div class="v8-card-header"><h2 class="v8-card-title">${icon("plus", 15)}Add AI Provider</h2></div><div class="v8-card-body"><div class="v8-grid v8-grid-4" style="align-items:end;"><input id="aiName" class="v8-input" placeholder="Local Ollama"><input id="aiEnd" class="v8-input v8-mono" placeholder="http://localhost:11434"><input id="aiMod" class="v8-input v8-mono" placeholder="llama3.2"><button type="button" onclick="addAi()" class="v8-btn v8-btn-primary">Add Provider</button></div></div></section>`;
-  const scripts = `<script>async function addAi(){const name=document.getElementById('aiName').value.trim(),endpoint=document.getElementById('aiEnd').value.trim(),defaultModel=document.getElementById('aiMod').value.trim();if(!name||!endpoint)return alert('Name & endpoint required');const r=await fetch('/admin/api/ai-gateway',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name,provider:'ollama',endpoint,defaultModel:defaultModel||'llama3.2',enabled:true})});const d=await r.json();if(d.success)location.reload();else alert(d.error);}</script>`;
+export function renderAiGatewayPage(providers: SafeAiProviderConfig[], hostname?: string): string {
+  const formHtml = `<section class="v8-card mb-5">
+    <div class="v8-card-header"><h2 class="v8-card-title">${icon("plus", 15)}Add AI Provider (Cloudflare, OpenRouter, YetaAI, Gemini, Anthropic, OpenAI, Ollama)</h2></div>
+    <div class="v8-card-body">
+      <div class="v8-grid v8-grid-3 mb-3">
+        <div class="v8-field" style="margin-bottom:0;"><label class="v8-label">Provider</label>
+          <select id="aiProv" class="v8-select" onchange="fillAiDefaults()">
+            <option value="cloudflare">Cloudflare Workers AI</option>
+            <option value="openrouter">OpenRouter</option>
+            <option value="yetaai">YetaAI</option>
+            <option value="gemini">Google Gemini</option>
+            <option value="anthropic">Anthropic (Claude)</option>
+            <option value="openai">OpenAI</option>
+            <option value="ollama">Ollama (Local)</option>
+            <option value="llama.cpp">llama.cpp (Local)</option>
+            <option value="openai-compatible">OpenAI-Compatible Custom</option>
+          </select>
+        </div>
+        <div class="v8-field" style="margin-bottom:0;"><label class="v8-label">Display Name</label><input id="aiName" class="v8-input" placeholder="My OpenRouter / Gemini"></div>
+        <div class="v8-field" style="margin-bottom:0;"><label class="v8-label">Default Model</label><input id="aiMod" class="v8-input v8-mono" value="@cf/meta/llama-3.1-8b-instruct"></div>
+      </div>
+      <div class="v8-grid v8-grid-3 mb-3">
+        <div class="v8-field" style="margin-bottom:0;"><label class="v8-label">API Base URL</label><input id="aiEnd" class="v8-input v8-mono" value="https://api.cloudflare.com/client/v4/accounts/{accountId}/ai/v1"></div>
+        <div class="v8-field" style="margin-bottom:0;"><label class="v8-label">Account ID (Cloudflare only)</label><input id="aiAcc" class="v8-input v8-mono" placeholder="optional"></div>
+        <div class="v8-field" style="margin-bottom:0;"><label class="v8-label">API Token / Key (Encrypted AES-256-GCM)</label><input id="aiKey" type="password" class="v8-input v8-mono" placeholder="sk-... / Bearer token"></div>
+      </div>
+      <button type="button" onclick="addAi()" class="v8-btn v8-btn-primary">${icon("plus", 14)}Save AI Provider</button>
+    </div>
+  </section>`;
+
+  const scripts = `<script>
+    const AI_DEFAULTS = {
+      cloudflare: ['https://api.cloudflare.com/client/v4/accounts/{accountId}/ai/v1', '@cf/meta/llama-3.1-8b-instruct'],
+      openrouter: ['https://openrouter.ai/api/v1', 'openai/gpt-4o-mini'],
+      yetaai: ['https://api.yeta.ai/v1', 'gpt-4o-mini'],
+      gemini: ['https://generativelanguage.googleapis.com/v1beta/openai', 'gemini-2.0-flash'],
+      anthropic: ['https://api.anthropic.com/v1', 'claude-3-5-sonnet-latest'],
+      openai: ['https://api.openai.com/v1', 'gpt-4o-mini'],
+      ollama: ['http://localhost:11434/v1', 'llama3.2'],
+      'llama.cpp': ['http://localhost:8081/v1', 'local-model'],
+      'openai-compatible': ['http://localhost:8001/v1', 'default']
+    };
+    function fillAiDefaults() {
+      const p = document.getElementById('aiProv').value;
+      const d = AI_DEFAULTS[p] || AI_DEFAULTS['openai-compatible'];
+      document.getElementById('aiEnd').value = d[0];
+      document.getElementById('aiMod').value = d[1];
+    }
+    async function addAi() {
+      const provider = document.getElementById('aiProv').value;
+      const name = document.getElementById('aiName').value.trim() || provider;
+      const endpoint = document.getElementById('aiEnd').value.trim();
+      const defaultModel = document.getElementById('aiMod').value.trim();
+      const accountId = document.getElementById('aiAcc').value.trim();
+      const apiKey = document.getElementById('aiKey').value.trim();
+      const r = await fetch('/admin/api/ai-gateway', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, provider, endpoint, defaultModel, accountId, apiKey, enabled: true })
+      });
+      const d = await r.json();
+      if (d.success) location.reload(); else alert(d.error);
+    }
+    async function delAi(id) {
+      if (!confirm('Delete this AI provider?')) return;
+      const r = await fetch('/admin/api/ai-gateway/' + id, { method: 'DELETE' });
+      const d = await r.json();
+      if (d.success) location.reload(); else alert(d.error);
+    }
+  </script>`;
+
   return renderSimpleTablePage({
     title: "AI Gateway",
-    desc: "Configure local Ollama, llama.cpp, or OpenAI-compatible LLM endpoints.",
+    desc: "Unified LLM gateway compatible with Cloudflare, OpenRouter, YetaAI, Gemini, Anthropic, OpenAI, and local Ollama/llama.cpp.",
     activeNav: "ai-gateway",
     section: "AI & Automation",
     extraTopHtml: formHtml,
     scripts,
-    columns: ["Name", "Provider", "Endpoint", "Default Model", "Status"],
-    rowsHtml: providers.map((p) => `<tr><td><strong>${escapeHtml(p.name)}</strong></td><td><span class="v8-badge v8-badge-info">${escapeHtml(p.provider)}</span></td><td class="v8-mono text-sm">${escapeHtml(p.endpoint)}</td><td class="v8-mono text-sm">${escapeHtml(p.defaultModel)}</td><td><span class="v8-badge ${p.enabled ? "v8-badge-success" : "v8-badge-neutral"}">${p.enabled ? "Enabled" : "Disabled"}</span></td></tr>`).join(""),
+    columns: ["Name", "Provider", "Endpoint", "Model", "API Key", "Actions"],
+    rowsHtml: providers.map((p) => `<tr><td><strong>${escapeHtml(p.name)}</strong></td><td><span class="v8-badge v8-badge-info">${escapeHtml(p.provider)}</span></td><td class="v8-mono text-xs">${escapeHtml(p.endpoint)}</td><td class="v8-mono text-xs">${escapeHtml(p.defaultModel)}</td><td><span class="v8-badge ${p.hasApiKey ? "v8-badge-success" : "v8-badge-neutral"}">${p.hasApiKey ? "Encrypted" : "None"}</span></td><td><button type="button" onclick="delAi('${escapeHtml(p.id)}')" class="v8-btn v8-btn-danger v8-btn-sm">Delete</button></td></tr>`).join(""),
     emptyTitle: "No AI providers configured yet",
     hostname,
   });
 }
 
-export function renderWorkersAiPage(providers: AiProviderConfig[], hostname?: string): string {
+export function renderWorkersAiPage(providers: SafeAiProviderConfig[], hostname?: string): string {
+  const options = providers.map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)} (${escapeHtml(p.provider)} · ${escapeHtml(p.defaultModel)})</option>`).join("");
+  const testHtml = providers.length === 0 ? "" : `<section class="v8-card mb-5">
+    <div class="v8-card-header"><h2 class="v8-card-title">${icon("sparkles", 15)}Test AI Inference</h2></div>
+    <div class="v8-card-body">
+      <div class="v8-field"><label class="v8-label">Select Provider</label><select id="waiProv" class="v8-select">${options}</select></div>
+      <div class="v8-field"><label class="v8-label">Prompt</label><textarea id="waiPrompt" rows="2" class="v8-textarea" placeholder="Say hello from V8Box!"></textarea></div>
+      <button type="button" onclick="runWai()" class="v8-btn v8-btn-primary">${icon("play", 14)}Run Inference</button>
+      <pre id="waiOut" class="v8-mono text-xs mt-3" style="background:var(--bg-code);color:var(--text-code);padding:12px;border-radius:6px;display:none;overflow-x:auto;"></pre>
+    </div>
+  </section>`;
+  const scripts = `<script>async function runWai(){const providerId=document.getElementById('waiProv').value,prompt=document.getElementById('waiPrompt').value.trim();if(!prompt)return alert('Enter prompt');const out=document.getElementById('waiOut');out.style.display='block';out.textContent='Calling provider...';const r=await fetch('/admin/api/ai-gateway/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({providerId,prompt})});const d=await r.json();out.textContent=JSON.stringify(d,null,2);}</script>`;
   return renderSimpleTablePage({
     title: "Workers AI",
-    desc: "Serverless inference endpoints backed by configured local or remote AI Gateway providers.",
+    desc: "Serverless inference endpoints backed by your configured AI Gateway providers.",
     activeNav: "workers-ai",
     section: "AI & Automation",
-    columns: ["Model", "Provider", "Endpoint"],
-    rowsHtml: providers.map((p) => `<tr><td class="v8-mono"><strong>${escapeHtml(p.defaultModel)}</strong></td><td>${escapeHtml(p.name)}</td><td class="v8-mono text-sm">${escapeHtml(p.endpoint)}</td></tr>`).join(""),
-    emptyTitle: "Configure an AI Gateway provider to enable Workers AI models",
+    extraTopHtml: testHtml,
+    scripts,
+    columns: ["Model", "Provider", "Type", "Endpoint"],
+    rowsHtml: providers.map((p) => `<tr><td class="v8-mono"><strong>${escapeHtml(p.defaultModel)}</strong></td><td>${escapeHtml(p.name)}</td><td><span class="v8-badge v8-badge-info">${escapeHtml(p.provider)}</span></td><td class="v8-mono text-xs">${escapeHtml(p.endpoint)}</td></tr>`).join(""),
+    emptyTitle: "Configure an AI Gateway provider first to enable Workers AI",
     hostname,
   });
 }

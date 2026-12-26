@@ -60,6 +60,7 @@ import {
     AiGatewayRegistry,
     BrowserJobRegistry,
 } from "./core/advanced.ts";
+import type { AiProviderKind } from "./core/advanced.ts";
 import { UserStore } from "./core/users.ts";
 import type { UserRole } from "./core/users.ts";
 import { CloudflareIntegrationManager } from "./core/cloudflare.ts";
@@ -499,7 +500,7 @@ const backupManager = new BackupManager("./storage/backups");
 const workflowEngine = new WorkflowEngine("./storage/workflows.json");
 const containerRegistry = new ContainerRegistry("./storage/containers.json");
 const vectorStore = new VectorStore("./storage/vectors.json");
-const aiGatewayRegistry = new AiGatewayRegistry("./storage/ai-gateway.json");
+const aiGatewayRegistry = new AiGatewayRegistry("./storage/ai-gateway.json", Deno.env.get("V8BOX_MASTER_KEY") || config.adminPassword);
 const browserJobRegistry = new BrowserJobRegistry("./storage/browser-jobs.json");
 const userStore = new UserStore("./storage/users.json", config.adminPassword);
 const cfManager = new CloudflareIntegrationManager("./storage/cloudflare.json");
@@ -872,13 +873,42 @@ app.post("/admin/api/vector", adminAuth, async (c) => {
 app.post("/admin/api/ai-gateway", adminAuth, async (c) => {
     const p = await parseRequestPayload(c);
     const rec = aiGatewayRegistry.addProvider({
-        name: String(p.name || "Ollama"),
-        provider: "ollama",
-        endpoint: String(p.endpoint || "http://localhost:11434"),
-        defaultModel: String(p.defaultModel || "llama3.2"),
+        name: String(p.name || p.provider || "AI Provider"),
+        provider: (String(p.provider || "openai-compatible") as AiProviderKind),
+        endpoint: p.endpoint ? String(p.endpoint) : undefined,
+        defaultModel: p.defaultModel ? String(p.defaultModel) : undefined,
+        accountId: p.accountId ? String(p.accountId) : undefined,
+        apiKey: p.apiKey ? String(p.apiKey) : undefined,
         enabled: true,
     });
+    auditLogger.record({ actor: String(c.get("actor") || "admin"), action: "ai_provider.create", resource: `${rec.provider}:${rec.name}`, status: "success" });
     return c.json<ApiResponse>({ success: true, data: { provider: rec } }, 201);
+});
+
+app.delete("/admin/api/ai-gateway/:id", adminAuth, (c) => {
+    const ok = aiGatewayRegistry.deleteProvider(c.req.param("id"));
+    if (!ok) return c.json<ApiResponse>({ success: false, error: "Provider not found" }, 404);
+    return c.json<ApiResponse>({ success: true });
+});
+
+app.post("/admin/api/ai-gateway/chat", adminAuth, async (c) => {
+    try {
+        const p = await parseRequestPayload(c);
+        const reqSpec = aiGatewayRegistry.buildUpstreamRequest(
+            String(p.providerId || ""),
+            String(p.prompt || ""),
+            p.model ? String(p.model) : undefined,
+        );
+        const upstream = await fetch(reqSpec.url, {
+            method: "POST",
+            headers: reqSpec.headers,
+            body: JSON.stringify(reqSpec.body),
+        });
+        const data = await upstream.json().catch(() => ({ status: upstream.status }));
+        return c.json<ApiResponse>({ success: upstream.ok, data }, upstream.ok ? 200 : 502);
+    } catch (e) {
+        return c.json<ApiResponse>({ success: false, error: String(e) }, 400);
+    }
 });
 
 app.post("/admin/api/browser", adminAuth, async (c) => {

@@ -1,3 +1,4 @@
+import { Buffer } from "node:buffer";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -198,14 +199,42 @@ export class VectorStore {
 // 4. AI GATEWAY, WORKERS AI & BROWSER AUTOMATION REGISTRIES
 // ============================================================================
 
+export type AiProviderKind =
+  | "cloudflare"
+  | "openrouter"
+  | "yetaai"
+  | "gemini"
+  | "anthropic"
+  | "openai"
+  | "ollama"
+  | "llama.cpp"
+  | "openai-compatible";
+
 export interface AiProviderConfig {
   id: string;
   name: string;
-  provider: "ollama" | "openai-compatible" | "llama.cpp";
+  provider: AiProviderKind;
   endpoint: string;
   defaultModel: string;
+  accountId?: string;
+  encryptedApiKey?: { iv: string; tag: string; ciphertext: string };
+  hasApiKey: boolean;
   enabled: boolean;
 }
+
+export type SafeAiProviderConfig = Omit<AiProviderConfig, "encryptedApiKey">;
+
+export const AI_PROVIDER_DEFAULTS: Record<AiProviderKind, { endpoint: string; model: string }> = {
+  cloudflare: { endpoint: "https://api.cloudflare.com/client/v4/accounts/{accountId}/ai/v1", model: "@cf/meta/llama-3.1-8b-instruct" },
+  openrouter: { endpoint: "https://openrouter.ai/api/v1", model: "openai/gpt-4o-mini" },
+  yetaai: { endpoint: "https://api.yeta.ai/v1", model: "gpt-4o-mini" },
+  gemini: { endpoint: "https://generativelanguage.googleapis.com/v1beta/openai", model: "gemini-2.0-flash" },
+  anthropic: { endpoint: "https://api.anthropic.com/v1", model: "claude-3-5-sonnet-latest" },
+  openai: { endpoint: "https://api.openai.com/v1", model: "gpt-4o-mini" },
+  ollama: { endpoint: "http://localhost:11434/v1", model: "llama3.2" },
+  "llama.cpp": { endpoint: "http://localhost:8081/v1", model: "local-model" },
+  "openai-compatible": { endpoint: "http://localhost:8001/v1", model: "default" },
+};
 
 export interface BrowserJobRecord {
   id: string;
@@ -218,9 +247,11 @@ export interface BrowserJobRecord {
 export class AiGatewayRegistry {
   private providers: AiProviderConfig[] = [];
   private filePath: string;
+  private keyBuf: Buffer;
 
-  constructor(filePath = "./storage/ai-gateway.json") {
+  constructor(filePath = "./storage/ai-gateway.json", masterKey = "v8box-dev-master-key") {
     this.filePath = filePath;
+    this.keyBuf = crypto.createHash("sha256").update(masterKey).digest();
     if (fs.existsSync(this.filePath)) {
       try {
         this.providers = JSON.parse(fs.readFileSync(this.filePath, "utf8")) as AiProviderConfig[];
@@ -228,20 +259,106 @@ export class AiGatewayRegistry {
     }
   }
 
+  private encryptKey(plaintext: string): { iv: string; tag: string; ciphertext: string } {
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv("aes-256-gcm", this.keyBuf, iv);
+    const encrypted = Buffer.concat([cipher.update(plaintext, "utf8"), cipher.final()]);
+    return { iv: iv.toString("hex"), tag: cipher.getAuthTag().toString("hex"), ciphertext: encrypted.toString("hex") };
+  }
+
+  private decryptKey(enc?: { iv: string; tag: string; ciphertext: string }): string | null {
+    if (!enc) return null;
+    const decipher = crypto.createDecipheriv("aes-256-gcm", this.keyBuf, Buffer.from(enc.iv, "hex"));
+    decipher.setAuthTag(Buffer.from(enc.tag, "hex"));
+    return Buffer.concat([decipher.update(Buffer.from(enc.ciphertext, "hex")), decipher.final()]).toString("utf8");
+  }
+
   private save(): void {
     fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
     fs.writeFileSync(this.filePath, JSON.stringify(this.providers, null, 2), "utf8");
   }
 
-  addProvider(input: Omit<AiProviderConfig, "id">): AiProviderConfig {
-    const rec: AiProviderConfig = { id: crypto.randomUUID(), ...input };
+  addProvider(input: {
+    name: string;
+    provider: AiProviderKind;
+    endpoint?: string;
+    defaultModel?: string;
+    accountId?: string;
+    apiKey?: string;
+    enabled?: boolean;
+  }): SafeAiProviderConfig {
+    const defaults = AI_PROVIDER_DEFAULTS[input.provider] || AI_PROVIDER_DEFAULTS["openai-compatible"];
+    let endpoint = (input.endpoint || defaults.endpoint).trim();
+    if (input.provider === "cloudflare" && input.accountId && endpoint.includes("{accountId}")) {
+      endpoint = endpoint.replace("{accountId}", input.accountId.trim());
+    }
+    const rawKey = (input.apiKey || "").trim();
+    const rec: AiProviderConfig = {
+      id: crypto.randomUUID(),
+      name: input.name.trim(),
+      provider: input.provider,
+      endpoint,
+      defaultModel: (input.defaultModel || defaults.model).trim(),
+      accountId: input.accountId?.trim() || undefined,
+      encryptedApiKey: rawKey ? this.encryptKey(rawKey) : undefined,
+      hasApiKey: Boolean(rawKey),
+      enabled: input.enabled ?? true,
+    };
     this.providers.push(rec);
     this.save();
-    return rec;
+    const { encryptedApiKey: _hidden, ...safe } = rec;
+    return safe;
   }
 
-  list(): AiProviderConfig[] {
-    return [...this.providers];
+  deleteProvider(id: string): boolean {
+    const before = this.providers.length;
+    this.providers = this.providers.filter((p) => p.id !== id);
+    if (this.providers.length !== before) {
+      this.save();
+      return true;
+    }
+    return false;
+  }
+
+  list(): SafeAiProviderConfig[] {
+    return this.providers.map(({ encryptedApiKey: _hidden, ...safe }) => safe);
+  }
+
+  buildUpstreamRequest(
+    providerId: string,
+    prompt: string,
+    modelOverride?: string,
+  ): { url: string; headers: Record<string, string>; body: Record<string, unknown> } {
+    const rec = this.providers.find((p) => p.id === providerId);
+    if (!rec) throw new Error("AI provider not found");
+    const apiKey = this.decryptKey(rec.encryptedApiKey);
+    const model = (modelOverride || rec.defaultModel).trim();
+    const base = rec.endpoint.replace(/\/$/, "");
+
+    if (rec.provider === "anthropic") {
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+        "anthropic-version": "2023-06-01",
+      };
+      if (apiKey) headers["x-api-key"] = apiKey;
+      return {
+        url: `${base}/messages`,
+        headers,
+        body: { model, max_tokens: 512, messages: [{ role: "user", content: prompt }] },
+      };
+    }
+
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (apiKey) headers["Authorization"] = `Bearer ${apiKey}`;
+    if (rec.provider === "openrouter") {
+      headers["HTTP-Referer"] = "https://v8box.local";
+      headers["X-Title"] = "V8Box AI Gateway";
+    }
+    return {
+      url: `${base}/chat/completions`,
+      headers,
+      body: { model, messages: [{ role: "user", content: prompt }] },
+    };
   }
 }
 
