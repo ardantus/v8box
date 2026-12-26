@@ -22,11 +22,24 @@ export default async function handler({ db, cache, s3 }, params) {
             };
         }
 
+        // Check cache first
+        const cacheKey = `query:${query}`;
+        const cachedRaw = await cache.get(cacheKey);
+        if (cachedRaw) {
+            const rows = JSON.parse(cachedRaw);
+            return {
+                success: true,
+                rows,
+                rowCount: rows.length,
+                cached: true,
+                timestamp: new Date().toISOString()
+            };
+        }
+
         // Execute query
         const result = await db.execute(query);
 
         // Cache result for 60 seconds (BigInt-safe)
-        const cacheKey = `query:${query}`;
         const safeJson = JSON.stringify(result.rows, (_, v) => typeof v === "bigint" ? v.toString() : v);
         await cache.setex(cacheKey, 60, safeJson);
 
@@ -35,7 +48,7 @@ export default async function handler({ db, cache, s3 }, params) {
             rows: result.rows,
             columns: result.columns,
             rowCount: result.rows.length,
-            cached: true,
+            cached: false,
             timestamp: new Date().toISOString()
         };
     } catch (error) {

@@ -466,10 +466,10 @@ export function renderWorkerEditorPage(
       <button type="button" class="v8-tab" data-tab="overview" onclick="switchWorkerTab('overview')">${icon("layout-dashboard", 14)}Overview</button>
       <button type="button" class="v8-tab" data-tab="logs" onclick="switchWorkerTab('logs')">${icon("terminal", 14)}Logs (${logs.length})</button>
       <button type="button" class="v8-tab" data-tab="settings" onclick="switchWorkerTab('settings')">${icon("settings", 14)}Settings</button>
-      <span class="v8-tab disabled" title="Planned feature">Bindings <span class="v8-planned-pill">Planned</span></span>
-      <span class="v8-tab disabled" title="Planned feature">Deployments <span class="v8-planned-pill">Planned</span></span>
-      <span class="v8-tab disabled" title="Planned feature">Env Vars <span class="v8-planned-pill">Planned</span></span>
-      <span class="v8-tab disabled" title="Planned feature">Cron <span class="v8-planned-pill">Planned</span></span>
+      <a href="/admin/deployments" class="v8-tab">${icon("upload", 14)}Deployments</a>
+      <a href="/admin/secrets" class="v8-tab">${icon("shield", 14)}Secrets</a>
+      <a href="/admin/cron" class="v8-tab">${icon("clock", 14)}Cron Triggers</a>
+      <a href="/admin/routes" class="v8-tab">${icon("globe", 14)}Routes</a>
     </div>
 
     <div id="message" class="mb-4"></div>
@@ -689,9 +689,8 @@ export function renderPagesManagerPage(
 
     <div class="v8-tabs">
       <span class="v8-tab active">${icon("globe", 14)}Projects & Deployments</span>
-      <span class="v8-tab disabled">Custom Domains <span class="v8-planned-pill">Planned</span></span>
-      <span class="v8-tab disabled">Git Integration <span class="v8-planned-pill">Planned</span></span>
-      <span class="v8-tab disabled">Settings <span class="v8-planned-pill">Planned</span></span>
+      <a href="/admin/routes" class="v8-tab">${icon("globe", 14)}Custom Domains</a>
+      <a href="/admin/deployments" class="v8-tab">${icon("upload", 14)}Version History</a>
     </div>
 
     <section class="v8-card mb-5">
