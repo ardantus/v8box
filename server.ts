@@ -887,6 +887,52 @@ app.post("/admin/api/browser", adminAuth, async (c) => {
     return c.json<ApiResponse>({ success: true, data: { job: rec } }, 201);
 });
 
+app.post("/admin/api/cron", adminAuth, async (c) => {
+    try {
+        const p = await parseRequestPayload(c);
+        const rec = cronRegistry.create(String(p.workerName || ""), String(p.expression || ""));
+        return c.json<ApiResponse>({ success: true, data: { schedule: rec } }, 201);
+    } catch (e) { return c.json<ApiResponse>({ success: false, error: String(e) }, 400); }
+});
+
+app.post("/admin/api/routes", adminAuth, async (c) => {
+    try {
+        const p = await parseRequestPayload(c);
+        const rec = routeRegistry.add({
+            projectId: String(p.projectId || "default"),
+            hostname: String(p.hostname || ""),
+            pattern: String(p.pattern || "/*"),
+            targetType: (String(p.targetType || "worker") as "worker" | "pages"),
+            targetName: String(p.targetName || ""),
+            tlsMode: (String(p.tlsMode || "local") as "local" | "caddy-auto" | "cloudflare"),
+        });
+        return c.json<ApiResponse>({ success: true, data: { route: rec } }, 201);
+    } catch (e) { return c.json<ApiResponse>({ success: false, error: String(e) }, 400); }
+});
+
+app.post("/admin/api/secrets", adminAuth, async (c) => {
+    try {
+        const p = await parseRequestPayload(c);
+        const res = secretStore.put(
+            String(p.projectId || "default"),
+            (String(p.environment || "production") as "development" | "staging" | "production"),
+            String(p.key || ""),
+            String(p.value || ""),
+        );
+        auditLogger.record({ actor: String(c.get("actor") || "admin"), action: "secret.put", resource: `${p.projectId}:${res.key}`, status: "success" });
+        return c.json<ApiResponse>({ success: true, data: res }, 201);
+    } catch (e) { return c.json<ApiResponse>({ success: false, error: String(e) }, 400); }
+});
+
+app.post("/admin/api/backups", adminAuth, (c) => {
+    const manifest = backupManager.createBackup([
+        { label: "functions", dir: "./functions" },
+        { label: "pages", dir: "./storage/pages" },
+    ]);
+    auditLogger.record({ actor: String(c.get("actor") || "admin"), action: "backup.create", resource: manifest.id, status: "success" });
+    return c.json<ApiResponse>({ success: true, data: { manifest } }, 201);
+});
+
 // Active Platform UI Routes (M02-M17)
 app.get("/admin/projects", adminAuth, (c) => c.html(renderProjectsPage(projectStore.list(), c.get("hostname") || "")));
 app.get("/admin/cron", adminAuth, (c) => c.html(renderCronPage(cronRegistry.list(), c.get("hostname") || "")));

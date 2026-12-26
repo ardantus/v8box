@@ -94,11 +94,15 @@ export function renderSimpleTablePage(options: {
 }
 
 export function renderCronPage(schedules: CronScheduleRecord[], hostname?: string): string {
+  const formHtml = `<section class="v8-card mb-5"><div class="v8-card-header"><h2 class="v8-card-title">${icon("plus", 15)}Add Cron Trigger</h2></div><div class="v8-card-body"><div class="v8-grid v8-grid-3" style="align-items:end;"><input id="crW" class="v8-input v8-mono" placeholder="hello.ts"><input id="crE" class="v8-input v8-mono" placeholder="*/5 * * * *"><button type="button" onclick="addCr()" class="v8-btn v8-btn-primary">Create Schedule</button></div></div></section>`;
+  const scripts = `<script>async function addCr(){const workerName=document.getElementById('crW').value.trim(),expression=document.getElementById('crE').value.trim();if(!workerName||!expression)return alert('Worker & cron expression required');const r=await fetch('/admin/api/cron',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({workerName,expression})});const d=await r.json();if(d.success)location.reload();else alert(d.error);}</script>`;
   return renderSimpleTablePage({
     title: "Cron Triggers",
     desc: "Persistent UTC schedules for automated Worker execution.",
     activeNav: "cron",
     section: "Compute",
+    extraTopHtml: formHtml,
+    scripts,
     columns: ["Worker", "Schedule (UTC)", "Status", "Last Run"],
     rowsHtml: schedules.map((s) => `<tr><td class="v8-mono">${escapeHtml(s.workerName)}</td><td class="v8-mono">${escapeHtml(s.expression)}</td><td><span class="v8-badge ${s.enabled ? "v8-badge-success" : "v8-badge-neutral"}">${s.enabled ? "Enabled" : "Disabled"}</span></td><td class="text-sm text-muted">${escapeHtml(s.lastRunAt || "Never")}</td></tr>`).join(""),
     emptyTitle: "No cron triggers configured yet",
@@ -146,11 +150,15 @@ export function renderQueuesPage(stats: Array<{ name: string; pending: number; l
 }
 
 export function renderRoutesPage(routes: RouteRecord[], hostname?: string): string {
+  const formHtml = `<section class="v8-card mb-5"><div class="v8-card-header"><h2 class="v8-card-title">${icon("plus", 15)}Add Custom Route</h2></div><div class="v8-card-body"><div class="v8-grid v8-grid-4" style="align-items:end;"><input id="rtH" class="v8-input v8-mono" placeholder="app.local"><input id="rtP" class="v8-input v8-mono" value="/*"><input id="rtT" class="v8-input v8-mono" placeholder="hello.ts"><button type="button" onclick="addRt()" class="v8-btn v8-btn-primary">Add Route</button></div></div></section>`;
+  const scripts = `<script>async function addRt(){const hostname=document.getElementById('rtH').value.trim(),pattern=document.getElementById('rtP').value.trim()||'/*',targetName=document.getElementById('rtT').value.trim();if(!hostname||!targetName)return alert('Hostname & target required');const r=await fetch('/admin/api/routes',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({projectId:'default',hostname,pattern,targetType:'worker',targetName,tlsMode:'local'})});const d=await r.json();if(d.success)location.reload();else alert(d.error);}</script>`;
   return renderSimpleTablePage({
     title: "Routes & Domains",
     desc: "Custom domains and path-based routing for Workers and Pages.",
     activeNav: "routes",
     section: "Networking",
+    extraTopHtml: formHtml,
+    scripts,
     columns: ["Hostname", "Pattern", "Target", "TLS Mode"],
     rowsHtml: routes.map((r) => `<tr><td class="v8-mono">${escapeHtml(r.hostname)}</td><td class="v8-mono">${escapeHtml(r.pattern)}</td><td>${escapeHtml(r.targetType)}: ${escapeHtml(r.targetName)}</td><td><span class="v8-badge v8-badge-neutral">${escapeHtml(r.tlsMode)}</span></td></tr>`).join(""),
     emptyTitle: "No custom routes configured yet",
@@ -159,11 +167,15 @@ export function renderRoutesPage(routes: RouteRecord[], hostname?: string): stri
 }
 
 export function renderTokensPage(tokens: Array<{ id: string; name: string; prefix: string; scopes: string[]; createdAt: string; revokedAt?: string }>, hostname?: string): string {
+  const formHtml = `<section class="v8-card mb-5"><div class="v8-card-header"><h2 class="v8-card-title">${icon("plus", 15)}Create API Token</h2></div><div class="v8-card-body"><div class="flex gap-2"><input id="tkName" class="v8-input" placeholder="cli-token"><button type="button" onclick="addTk()" class="v8-btn v8-btn-primary">Generate Token</button></div><div id="tkOut" class="mt-3"></div></div></section>`;
+  const scripts = `<script>async function addTk(){const name=document.getElementById('tkName').value.trim();if(!name)return alert('Token name required');const r=await fetch('/admin/api/tokens',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name,scopes:['admin:*']})});const d=await r.json();if(d.success){document.getElementById('tkOut').innerHTML='<div class="v8-alert v8-alert-success">Copy token now (shown once): <code class="v8-mono">'+d.data.token+'</code></div>';}else alert(d.error);}</script>`;
   return renderSimpleTablePage({
     title: "API Tokens",
     desc: "Scoped SHA-256-hashed bearer tokens for CLI and CI/CD automation.",
     activeNav: "api-tokens",
     section: "Security",
+    extraTopHtml: formHtml,
+    scripts,
     columns: ["Name", "Prefix", "Scopes", "Status"],
     rowsHtml: tokens.map((t) => `<tr><td><strong>${escapeHtml(t.name)}</strong></td><td class="v8-mono">${escapeHtml(t.prefix)}...</td><td class="v8-mono text-xs">${escapeHtml(t.scopes.join(", "))}</td><td><span class="v8-badge ${t.revokedAt ? "v8-badge-error" : "v8-badge-success"}">${t.revokedAt ? "Revoked" : "Active"}</span></td></tr>`).join(""),
     emptyTitle: "No API tokens created yet",
@@ -172,11 +184,15 @@ export function renderTokensPage(tokens: Array<{ id: string; name: string; prefi
 }
 
 export function renderSecretsPage(secrets: Array<{ projectId: string; environment: string; key: string; version: number; maskedValue: string }>, hostname?: string): string {
+  const formHtml = `<section class="v8-card mb-5"><div class="v8-card-header"><h2 class="v8-card-title">${icon("plus", 15)}Store Encrypted Secret</h2></div><div class="v8-card-body"><div class="v8-grid v8-grid-4" style="align-items:end;"><input id="secP" class="v8-input" value="default" placeholder="projectId"><input id="secK" class="v8-input v8-mono" placeholder="SECRET_KEY"><input id="secV" type="password" class="v8-input" placeholder="secret value"><button type="button" onclick="addSec()" class="v8-btn v8-btn-primary">Encrypt & Save</button></div></div></section>`;
+  const scripts = `<script>async function addSec(){const projectId=document.getElementById('secP').value.trim()||'default',key=document.getElementById('secK').value.trim(),value=document.getElementById('secV').value;if(!key||!value)return alert('Key & value required');const r=await fetch('/admin/api/secrets',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({projectId,environment:'production',key,value})});const d=await r.json();if(d.success)location.reload();else alert(d.error);}</script>`;
   return renderSimpleTablePage({
     title: "Secrets",
     desc: "AES-256-GCM encrypted secrets at rest — values are never exposed in UI or API responses.",
     activeNav: "secrets",
     section: "Security",
+    extraTopHtml: formHtml,
+    scripts,
     columns: ["Project", "Environment", "Key", "Value", "Version"],
     rowsHtml: secrets.map((s) => `<tr><td class="v8-mono text-xs">${escapeHtml(s.projectId)}</td><td><span class="v8-badge v8-badge-info">${escapeHtml(s.environment)}</span></td><td class="v8-mono"><strong>${escapeHtml(s.key)}</strong></td><td class="v8-mono text-muted">${escapeHtml(s.maskedValue)}</td><td>v${s.version}</td></tr>`).join(""),
     emptyTitle: "No encrypted secrets stored yet",
@@ -230,11 +246,15 @@ export function renderDeploymentsPage(deployments: DeploymentRecord[], hostname?
 }
 
 export function renderBackupsPage(backups: BackupManifest[], hostname?: string): string {
+  const formHtml = `<section class="v8-card mb-5"><div class="v8-card-header"><h2 class="v8-card-title">${icon("hard-drive", 15)}Create Backup Snapshot</h2></div><div class="v8-card-body"><button type="button" onclick="runBk()" class="v8-btn v8-btn-primary">Create Full Local Backup Now</button></div></section>`;
+  const scripts = `<script>async function runBk(){const r=await fetch('/admin/api/backups',{method:'POST'});const d=await r.json();if(d.success)location.reload();else alert(d.error);}</script>`;
   return renderSimpleTablePage({
     title: "Backup & Restore",
     desc: "Manifest-verified SHA-256 backups for private server disaster recovery.",
     activeNav: "backup",
     section: "Platform Management",
+    extraTopHtml: formHtml,
+    scripts,
     columns: ["Backup ID", "Created", "Files", "Total Size"],
     rowsHtml: backups.map((b) => `<tr><td class="v8-mono text-sm"><strong>${escapeHtml(b.id)}</strong></td><td class="text-sm text-muted">${escapeHtml(b.createdAt.slice(0, 19).replace("T", " "))}</td><td>${b.files.length}</td><td>${(b.totalBytes / 1024).toFixed(2)} KB</td></tr>`).join(""),
     emptyTitle: "No backups created yet",
