@@ -1,0 +1,24 @@
+{
+  "name": "v8box",
+  "version": "1.0.0",
+  "description": "V8Box serverless platform",
+  "type": "module",
+  "scripts": {
+    "dev": "tsx server.ts",
+    "start": "node server.ts",
+    "build": "tsc --noEmit",
+    "lint": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@aws-sdk/client-s3": "^3.490.0",
+    "@hono/node-server": "^1.13.7",
+    "@libsql/client": "^0.5.0",
+    "hono": "^4.0.2",
+    "jszip": "^3.10.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.3.3"
+  }
+}

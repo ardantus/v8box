@@ -54,8 +54,8 @@ export class RedisDurableObject<T = unknown> implements DurableObjectManager<T> 
       ttl: config.ttl || 86400, // 24 hours
     };
     this.client = connect({
-      hostname: new URL(config.redisUrl).hostname || "localhost",
-      port: parseInt(new URL(config.redisUrl).port || "6379"),
+      hostname: new URL(this.config.redisUrl).hostname || "localhost",
+      port: parseInt(new URL(this.config.redisUrl).port || "6379"),
     });
   }
 

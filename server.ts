@@ -1,3 +1,8 @@
+import * as fs from "node:fs";
+import * as fsp from "node:fs/promises";
+import * as path from "node:path";
+import { pathToFileURL } from "node:url";
+import { spawn } from "node:child_process";
 import {
     Hono,
     getCookie,
@@ -19,35 +24,50 @@ import {
     join,
     extname,
     ensureDir,
+    serve,
 } from "./deps.ts";
-  import type { Context, Next } from "./deps.ts";
+import type { Context, Next } from "./deps.ts";
 import type { ServiceContext, ApiResponse, ExecutionLog, PageProject, S3Object, S3Bucket } from "./types.ts";
+import {
+    renderLoginPage,
+    renderOverviewPage,
+    renderWorkersListPage,
+    renderWorkerEditorPage,
+    renderPagesPage,
+    renderDatabasePage,
+    renderS3Page,
+    renderServiceCatalogPage,
+    renderCloudflarePage,
+    renderActivityPage,
+} from "./ui.ts";
 
 // ============================================================================
 // CONFIGURATION
 // ============================================================================
 
-const s3DefaultBucket = Deno.env.get("S3_DEFAULT_BUCKET") || Deno.env.get("S3_BUCKET") || "v8box";
-const s3ProjectsBucket = Deno.env.get("S3_PROJECTS_BUCKET") || `${s3DefaultBucket}-projects`;
-const s3FunctionsBucket = Deno.env.get("S3_FUNCTIONS_BUCKET") || `${s3DefaultBucket}-functions`;
+const getEnv = (k: string) => (typeof Deno !== "undefined" ? Deno.env.get(k) : process.env[k]);
+
+const s3DefaultBucket = getEnv("S3_DEFAULT_BUCKET") || getEnv("S3_BUCKET") || "v8box";
+const s3ProjectsBucket = getEnv("S3_PROJECTS_BUCKET") || `${s3DefaultBucket}-projects`;
+const s3FunctionsBucket = getEnv("S3_FUNCTIONS_BUCKET") || `${s3DefaultBucket}-functions`;
 
 const config = {
-    adminPassword: Deno.env.get("ADMIN_PASSWORD") || "admin123",
-    libsqlUrl: Deno.env.get("LIBSQL_URL") || "http://localhost:8080",
-    libsqlAuthToken: Deno.env.get("LIBSQL_AUTH_TOKEN"),
-    valkeyUrl: Deno.env.get("VALKEY_URL") || "redis://localhost:6379",
-    s3Endpoint: Deno.env.get("S3_ENDPOINT") || "http://localhost:8333",
-    s3AccessKey: Deno.env.get("S3_ACCESS_KEY") || "",
-    s3SecretKey: Deno.env.get("S3_SECRET_KEY") || "",
-  s3DefaultBucket,
-  s3ProjectsBucket,
-  s3FunctionsBucket,
-    s3Region: Deno.env.get("S3_REGION") || "us-east-1",
-    domain: Deno.env.get("DOMAIN") || "domain.tld",
-    port: parseInt(Deno.env.get("PORT") || "8000"),
+    adminPassword: getEnv("ADMIN_PASSWORD") || "admin123",
+    libsqlUrl: getEnv("LIBSQL_URL") || "file:./v8box.db",
+    libsqlAuthToken: getEnv("LIBSQL_AUTH_TOKEN"),
+    valkeyUrl: getEnv("VALKEY_URL") || "redis://localhost:6379",
+    s3Endpoint: getEnv("S3_ENDPOINT") || "http://localhost:8333",
+    s3AccessKey: getEnv("S3_ACCESS_KEY") || "",
+    s3SecretKey: getEnv("S3_SECRET_KEY") || "",
+    s3DefaultBucket,
+    s3ProjectsBucket,
+    s3FunctionsBucket,
+    s3Region: getEnv("S3_REGION") || "us-east-1",
+    domain: getEnv("DOMAIN") || "localhost",
+    port: 3000,
 };
 
-  const isLocalhostMode = config.domain === "localhost";
+const isLocalhostMode = config.domain === "localhost" || config.domain === "domain.tld" || !config.domain;
 
   function getWorkerBaseUrl(): string {
     if (isLocalhostMode) {
@@ -150,7 +170,7 @@ async function ensureDatabaseMetadataTables(): Promise<void> {
 await ensureDatabaseMetadataTables();
 
 // Service Context for Workers
-const services: ServiceContext = { db, cache, s3 };
+const services: ServiceContext = { db, cache, s3: s3 as any };
 
 // ============================================================================
 // UTILITIES
@@ -182,7 +202,7 @@ async function logExecution(funcName: string, log: ExecutionLog): Promise<void> 
         await ensureDir("./logs");
         const logPath = `./logs/${funcName}.log`;
         const logLine = `[${log.timestamp}] ${log.status.toUpperCase()} - Duration: ${log.duration}ms${log.error ? ` - Error: ${log.error}` : ""}\n`;
-        await Deno.writeTextFile(logPath, logLine, { append: true });
+        await fsp.appendFile(logPath, logLine, "utf-8");
     } catch (error) {
         console.error("Failed to write log:", error);
     }
@@ -195,12 +215,51 @@ async function readLastLogs(funcName: string, lines = 50): Promise<string[]> {
         if (!await exists(logPath)) {
             return [];
         }
-        const content = await Deno.readTextFile(logPath);
+        const content = await fsp.readFile(logPath, "utf-8");
         const allLines = content.split("\n").filter(line => line.trim());
         return allLines.slice(-lines);
     } catch {
         return [];
     }
+}
+
+async function getAllExecutionLogs(): Promise<Array<{ func: string; status: string; duration: number; timestamp: string; error?: string }>> {
+    const logs: Array<{ func: string; status: string; duration: number; timestamp: string; error?: string }> = [];
+    try {
+        await ensureDir("./logs");
+        const entries = await fsp.readdir("./logs", { withFileTypes: true });
+        for (const entry of entries) {
+            if (entry.isFile() && entry.name.endsWith(".log")) {
+                const funcName = entry.name.replace(".log", "");
+                const content = await fsp.readFile(path.join("./logs", entry.name), "utf-8");
+                const lines = content.split("\n").filter((l) => l.trim().length > 0);
+                for (const line of lines) {
+                    const match = line.match(/^\[(.*?)\]\s+(SUCCESS|ERROR)\s+-\s+Duration:\s+(\d+)ms(?:\s+-\s+Error:\s+(.*))?$/);
+                    if (match) {
+                        logs.push({
+                            func: funcName,
+                            timestamp: match[1],
+                            status: match[2].toLowerCase(),
+                            duration: parseInt(match[3]),
+                            error: match[4] || undefined,
+                        });
+                    } else {
+                        logs.push({
+                            func: funcName,
+                            timestamp: new Date().toISOString(),
+                            status: "success",
+                            duration: 0,
+                        });
+                    }
+                }
+            }
+        }
+    } catch {
+        // logs directory empty or missing
+    }
+
+    logs.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+    return logs;
 }
 
 // Get MIME type from extension
@@ -436,14 +495,16 @@ async function adminAuth(c: Context, next: Next) {
                 maxAge: 86400, // 24 hours
                 path: "/",
             });
-            return c.redirect("/admin");
+            return c.redirect("/admin/overview");
         }
-        return c.html(getLoginPage("Invalid password"), 401);
+        const host = c.req.header("host") || `localhost:${config.port}`;
+        return c.html(renderLoginPage("Invalid password", host), 401);
     }
 
     // Show login page
     if (!sessionToken) {
-        return c.html(getLoginPage());
+        const host = c.req.header("host") || `localhost:${config.port}`;
+        return c.html(renderLoginPage(undefined, host));
     }
 
     await next();
@@ -453,7 +514,7 @@ async function adminAuth(c: Context, next: Next) {
 // HONO APP
 // ============================================================================
 
-const app = new Hono();
+const app = new Hono<{ Variables: { subdomain: string; hostname: string } }>();
 
 // Apply subdomain router globally
 app.use("*", subdomainRouter);
@@ -462,27 +523,85 @@ app.use("*", subdomainRouter);
 // ADMIN ROUTES
 // ============================================================================
 
-app.get("/admin/login", (c) => c.html(getLoginPage()));
-app.post("/admin/login", adminAuth, (c) => c.redirect("/admin"));
+app.get("/", (c) => c.redirect("/admin/overview"));
+app.get("/admin/login", (c) => {
+    const host = c.req.header("host") || `localhost:${config.port}`;
+    return c.html(renderLoginPage(undefined, host));
+});
+app.post("/admin/login", adminAuth, (c) => c.redirect("/admin/overview"));
 
 app.get("/admin/logout", (c) => {
     deleteCookie(c, "admin_session");
     return c.redirect("/admin/login");
 });
 
-// Admin Dashboard Home - Worker List
-app.get("/admin", adminAuth, async (c) => {
+// Admin Dashboard Overview
+app.get("/admin/overview", adminAuth, async (c) => {
     const subdomain = c.get("subdomain");
-  if (!isLocalhostMode && subdomain !== "admin") {
+    if (!isLocalhostMode && subdomain !== "admin") {
+        return c.text("Access admin via admin.domain.tld", 400);
+    }
+
+    let workersCount = 0;
+    try {
+        await ensureDir("./functions");
+        const entries = await fsp.readdir("./functions", { withFileTypes: true });
+        workersCount = entries.filter((e) => e.isFile() && e.name.endsWith(".ts")).length;
+    } catch {}
+
+    let pagesCount = 0;
+    try {
+        await ensureDir("./storage/pages");
+        const entries = await fsp.readdir("./storage/pages", { withFileTypes: true });
+        pagesCount = entries.filter((e) => e.isDirectory()).length;
+    } catch {}
+
+    let dbCount = 0;
+    try {
+        const dbs = await listDatabaseNames();
+        dbCount = dbs.length;
+    } catch {}
+
+    let s3BucketCount = 0;
+    try {
+        const buckets = await listAllBuckets();
+        s3BucketCount = buckets.length;
+    } catch {}
+
+    const allLogs = await getAllExecutionLogs();
+
+    return c.html(renderOverviewPage(
+        { workersCount, pagesCount, dbCount, s3BucketCount },
+        {
+            runtime: "Node.js v" + process.versions.node + " (V8 runtime)",
+            database: "LibSQL / SQLite (file:./v8box.db)",
+            valkey: config.valkeyUrl,
+            s3: config.s3Endpoint,
+        },
+        allLogs.slice(0, 10),
+        {
+            currentPath: "/admin/overview",
+            pageTitle: "Platform Overview",
+            pageDescription: "Real-time status of compute, databases, storage, and serverless runtime.",
+            breadcrumbs: [{ label: "Overview" }, { label: "Dashboard" }],
+        }
+    ));
+});
+
+// Admin Workers List
+async function handleWorkersList(c: Context) {
+    const subdomain = c.get("subdomain");
+    if (!isLocalhostMode && subdomain !== "admin") {
         return c.text("Access admin via admin.domain.tld", 400);
     }
 
     const workers: { name: string; size: number }[] = [];
     try {
         await ensureDir("./functions");
-        for await (const entry of Deno.readDir("./functions")) {
-            if (entry.isFile && entry.name.endsWith(".ts")) {
-                const stat = await Deno.stat(`./functions/${entry.name}`);
+        const entries = await fsp.readdir("./functions", { withFileTypes: true });
+        for (const entry of entries) {
+            if (entry.isFile() && entry.name.endsWith(".ts")) {
+                const stat = await fsp.stat(`./functions/${entry.name}`);
                 workers.push({
                     name: entry.name,
                     size: stat.size,
@@ -493,8 +612,16 @@ app.get("/admin", adminAuth, async (c) => {
         // Directory doesn't exist or empty
     }
 
-    return c.html(getDashboardPage(workers));
-});
+    return c.html(renderWorkersListPage(workers, {
+        currentPath: "/admin",
+        pageTitle: "Workers Compute",
+        pageDescription: "Build and deploy serverless TypeScript functions with sub-millisecond execution.",
+        breadcrumbs: [{ label: "Compute" }, { label: "Workers" }],
+    }));
+}
+
+app.get("/admin", adminAuth, handleWorkersList);
+app.get("/admin/workers", adminAuth, handleWorkersList);
 
 // Worker Detail - Code Editor + Logs
 app.get("/admin/worker/:name", adminAuth, async (c) => {
@@ -508,14 +635,19 @@ app.get("/admin/worker/:name", adminAuth, async (c) => {
 
     let code = "";
     if (await exists(filePath)) {
-        code = await Deno.readTextFile(filePath);
+        code = await fsp.readFile(filePath, "utf-8");
     } else {
-        code = `// New worker: ${name}\nexport default async function handler({ db, cache, s3 }, params) {\n  return { message: "Hello from ${name}" };\n}\n`;
+        code = `// New worker: ${name}\nexport default async function handler({ db, cache, s3 }: any, params: any) {\n  return { message: "Hello from ${name}" };\n}\n`;
     }
 
     const logs = await readLastLogs(name.replace(".ts", ""));
 
-    return c.html(getWorkerEditorPage(name, code, logs));
+    return c.html(renderWorkerEditorPage(name, code, logs, {
+        currentPath: "/admin",
+        pageTitle: `Edit ${name}`,
+        pageDescription: "Edit TypeScript serverless function handler, test invocation, and inspect execution logs.",
+        breadcrumbs: [{ label: "Compute" }, { label: "Workers", href: "/admin" }, { label: name }],
+    }));
 });
 
 // Save Worker Code
@@ -530,7 +662,7 @@ app.post("/admin/worker/:name", adminAuth, async (c) => {
     const code = body.code as string;
 
     await ensureDir("./functions");
-    await Deno.writeTextFile(`./functions/${name}`, code);
+    await fsp.writeFile(`./functions/${name}`, code, "utf-8");
 
     return c.json<ApiResponse>({ success: true });
 });
@@ -544,7 +676,7 @@ app.delete("/admin/worker/:name", adminAuth, async (c) => {
     }
 
     try {
-        await Deno.remove(`./functions/${name}`);
+        await fsp.rm(`./functions/${name}`, { force: true });
         return c.json<ApiResponse>({ success: true });
     } catch (error) {
         return c.json<ApiResponse>({ success: false, error: String(error) }, 500);
@@ -557,12 +689,14 @@ app.get("/admin/pages", adminAuth, async (c) => {
 
     try {
         await ensureDir("./storage/pages");
-        for await (const entry of Deno.readDir("./storage/pages")) {
-            if (entry.isDirectory) {
+        const entries = await fsp.readdir("./storage/pages", { withFileTypes: true });
+        for (const entry of entries) {
+            if (entry.isDirectory()) {
                 let fileCount = 0;
-                for await (const _ of Deno.readDir(`./storage/pages/${entry.name}`)) {
-                    fileCount++;
-                }
+                try {
+                    const subEntries = await fsp.readdir(`./storage/pages/${entry.name}`);
+                    fileCount = subEntries.length;
+                } catch {}
                 projects.push({
                     name: entry.name,
                     path: `./storage/pages/${entry.name}`,
@@ -574,7 +708,12 @@ app.get("/admin/pages", adminAuth, async (c) => {
         // Directory doesn't exist
     }
 
-    return c.html(getPagesManagerPage(projects));
+    return c.html(renderPagesPage(projects, getProjectBaseUrl, {
+        currentPath: "/admin/pages",
+        pageTitle: "Pages Hosting",
+        pageDescription: "Deploy and host static web applications, single-page apps, and HTML/CSS/JS bundles with automatic ZIP decompression.",
+        breadcrumbs: [{ label: "Compute" }, { label: "Pages" }],
+    }));
 });
 
 // Upload & Auto-Unzip Pages
@@ -602,8 +741,8 @@ app.post("/admin/pages/upload", adminAuth, async (c) => {
             if (!zipEntry.dir) {
                 const content = await zipEntry.async("uint8array");
                 const filePath = join(projectPath, filename);
-                await ensureDir(join(projectPath, ...filename.split("/").slice(0, -1)));
-                await Deno.writeFile(filePath, content);
+                await ensureDir(path.dirname(filePath));
+                await fsp.writeFile(filePath, content);
             }
         }
 
@@ -622,7 +761,7 @@ app.delete("/admin/pages/:name", adminAuth, async (c) => {
     }
 
     try {
-        await Deno.remove(`./storage/pages/${name}`, { recursive: true });
+        await fsp.rm(`./storage/pages/${name}`, { recursive: true, force: true });
         return c.json<ApiResponse>({ success: true });
     } catch (error) {
         return c.json<ApiResponse>({ success: false, error: String(error) }, 500);
@@ -631,7 +770,12 @@ app.delete("/admin/pages/:name", adminAuth, async (c) => {
 
 // Database Explorer
 app.get("/admin/database", adminAuth, (c) => {
-    return c.html(getDatabaseExplorerPage());
+    return c.html(renderDatabasePage({
+        currentPath: "/admin/database",
+        pageTitle: "SQL Database Explorer",
+        pageDescription: "Manage LibSQL & SQLite databases, virtual table schemas, rows CRUD, and raw SQL queries.",
+        breadcrumbs: [{ label: "Storage & Databases" }, { label: "SQL Database" }],
+    }));
 });
 
 app.get("/admin/database/databases", adminAuth, async (c) => {
@@ -899,7 +1043,7 @@ app.post("/admin/database/databases/:database/tables/:table/rows", adminAuth, as
 
       const columnsSql = entries.map(([column]) => quoteIdentifier(column)).join(", ");
       const valuesSql = entries.map(() => "?").join(", ");
-      const args = entries.map(([, value]) => value);
+      const args = entries.map(([, value]) => value) as any[];
 
       result = await targetDb.execute({
         sql: `INSERT INTO ${quoteIdentifier(targetTableName)} (${columnsSql}) VALUES (${valuesSql})`,
@@ -1041,7 +1185,7 @@ app.post("/admin/database/databases/:database/tables/:table/rows/search", adminA
     const sql = `SELECT * FROM ${quoteIdentifier(targetTableName)} WHERE ${where}${orderClause} LIMIT ? OFFSET ?`;
 
     const targetDb = getDatabaseClient();
-    const result = await targetDb.execute({ sql, args: [...whereArgs, limit, offset] });
+    const result = await targetDb.execute({ sql, args: [...whereArgs, limit, offset] as any });
 
     return c.json<ApiResponse>({
       success: true,
@@ -1092,7 +1236,7 @@ app.put("/admin/database/databases/:database/tables/:table/rows", adminAuth, asy
 
     const { where, whereArgs } = parseWhereInput(payload);
     const setClause = entries.map(([column]) => `${quoteIdentifier(column)} = ?`).join(", ");
-    const args = [...entries.map(([, value]) => value), ...whereArgs];
+    const args = [...entries.map(([, value]) => value), ...whereArgs] as any[];
 
     const targetDb = getDatabaseClient();
     const result = await targetDb.execute({
@@ -1135,7 +1279,7 @@ app.delete("/admin/database/databases/:database/tables/:table/rows", adminAuth, 
     const targetDb = getDatabaseClient();
     const result = await targetDb.execute({
       sql: `DELETE FROM ${quoteIdentifier(targetTableName)} WHERE ${where}`,
-      args: whereArgs,
+      args: whereArgs as any[],
     });
 
     return c.json<ApiResponse>({
@@ -1185,7 +1329,7 @@ app.put("/admin/database/databases/:database/tables/:table/rows/:id", adminAuth,
     }
 
     const setClause = entries.map(([column]) => `${quoteIdentifier(column)} = ?`).join(", ");
-    const args = [...entries.map(([, value]) => value), id];
+    const args = [...entries.map(([, value]) => value), id] as any[];
 
     const targetDb = getDatabaseClient();
     const result = await targetDb.execute({
@@ -1227,7 +1371,7 @@ app.delete("/admin/database/databases/:database/tables/:table/rows/:id", adminAu
     const targetDb = getDatabaseClient();
     const result = await targetDb.execute({
       sql: `DELETE FROM ${quoteIdentifier(targetTableName)} WHERE id = ?`,
-      args: [id],
+      args: [id] as any[],
     });
 
     return c.json<ApiResponse>({
@@ -1411,6 +1555,13 @@ async function renameBucket(oldName: string, newName: string): Promise<void> {
 app.get("/admin/s3", adminAuth, async (c) => {
   let selectedBucket = c.req.query("bucket") || config.s3DefaultBucket;
 
+  const shellOpts = {
+    currentPath: "/admin/s3",
+    pageTitle: "Object Storage (S3)",
+    pageDescription: "Manage S3-compatible buckets and blobs with SeaweedFS backend.",
+    breadcrumbs: [{ label: "Storage & Databases" }, { label: "Object Storage" }],
+  };
+
   try {
     const buckets = await listAllBuckets();
     if (buckets.length > 0 && !buckets.some((bucket) => bucket.name === selectedBucket)) {
@@ -1427,11 +1578,42 @@ app.get("/admin/s3", adminAuth, async (c) => {
       }));
     }
 
-    return c.html(getS3BrowserPage(buckets, selectedBucket, objects));
+    return c.html(renderS3Page(buckets, selectedBucket, objects, undefined, shellOpts));
   } catch (error) {
     const buckets = await listAllBuckets().catch(() => []);
-    return c.html(getS3BrowserPage(buckets, selectedBucket, [], String(error)));
+    return c.html(renderS3Page(buckets, selectedBucket, [], String(error), shellOpts));
   }
+});
+
+// Service Catalog
+app.get("/admin/services", adminAuth, (c) => {
+  return c.html(renderServiceCatalogPage({
+    currentPath: "/admin/services",
+    pageTitle: "Service Catalog",
+    pageDescription: "Platform capabilities, architectural status, and future service roadmap.",
+    breadcrumbs: [{ label: "Ecosystem" }, { label: "Service Catalog" }],
+  }));
+});
+
+// Cloudflare Module
+app.get("/admin/cloudflare", adminAuth, (c) => {
+  return c.html(renderCloudflarePage({
+    currentPath: "/admin/cloudflare",
+    pageTitle: "Cloudflare Bridge",
+    pageDescription: "Edge network synchronization, Tunnels, DNS records, and cache invalidation.",
+    breadcrumbs: [{ label: "Ecosystem" }, { label: "Cloudflare Module" }],
+  }));
+});
+
+// Activity & Logs
+app.get("/admin/activity", adminAuth, async (c) => {
+  const allLogs = await getAllExecutionLogs();
+  return c.html(renderActivityPage(allLogs, {
+    currentPath: "/admin/activity",
+    pageTitle: "Activity & Logs",
+    pageDescription: "Aggregated historical execution records across worker invocations.",
+    breadcrumbs: [{ label: "Overview" }, { label: "Activity" }],
+  }));
 });
 
 // Create S3 Bucket
@@ -1565,19 +1747,18 @@ app.post("/webhook/git", async (c) => {
         }
 
         // Execute git pull
-        const process = new Deno.Command("git", {
-            args: ["pull"],
-            cwd: "./",
+        const child = spawn("git", ["pull"], { cwd: "./" });
+        let stdout = "";
+        let stderr = "";
+        child.stdout?.on("data", (d) => { stdout += d; });
+        child.stderr?.on("data", (d) => { stderr += d; });
+        const code = await new Promise<number>((resolve) => {
+            child.on("close", resolve);
         });
-
-        const { code, stdout, stderr } = await process.output();
-
-        const output = new TextDecoder().decode(stdout);
-        const error = new TextDecoder().decode(stderr);
 
         return c.json<ApiResponse>({
             success: code === 0,
-            data: { output, error, repoUrl },
+            data: { output: stdout, error: stderr, repoUrl },
         });
     } catch (error) {
         return c.json<ApiResponse>({ success: false, error: String(error) }, 500);
@@ -1613,7 +1794,8 @@ app.all("/run/:func", async (c) => {
         }
 
         // Import with cache busting
-        const module = await import(`${workerPath}?t=${timestamp}`);
+        const fileUrl = pathToFileURL(path.resolve(workerPath)).href + `?t=${timestamp}`;
+        const module = await import(fileUrl);
         const handler = module.default;
 
         if (typeof handler !== "function") {
@@ -1678,23 +1860,23 @@ async function serveProjectFile(c: Context, projectName: string, requestPath: st
     if (!await exists(filePath)) {
       const indexPath = join(filePath, "index.html");
       if (await exists(indexPath)) {
-        const content = await Deno.readFile(indexPath);
+        const content = await fsp.readFile(indexPath);
         return c.body(content, 200, { "Content-Type": "text/html" });
       }
       return c.notFound();
     }
 
-    const stat = await Deno.stat(filePath);
-    if (stat.isDirectory) {
+    const stat = await fsp.stat(filePath);
+    if (stat.isDirectory()) {
       const indexPath = join(filePath, "index.html");
       if (await exists(indexPath)) {
-        const content = await Deno.readFile(indexPath);
+        const content = await fsp.readFile(indexPath);
         return c.body(content, 200, { "Content-Type": "text/html" });
       }
       return c.text("Directory listing not allowed", 403);
     }
 
-    const content = await Deno.readFile(filePath);
+    const content = await fsp.readFile(filePath);
     const ext = extname(filePath);
     const mimeType = getMimeType(ext);
 
@@ -1737,7 +1919,7 @@ app.get("/*", async (c) => {
         return c.notFound();
     }
 
-    return await serveProjectFile(c, subdomain, c.req.path);
+    return await serveProjectFile(c, String(subdomain || ""), c.req.path);
 });
 
 // ============================================================================
@@ -2906,6 +3088,8 @@ if (isLocalhostMode) {
   console.log(`   - API: http://api.${config.domain}:${config.port}/run/:func`);
   console.log(`   - Pages: http://*.${config.domain}:${config.port}`);
 }
-console.log(`\n🔐 Admin password: ${config.adminPassword}\n`);
-
-Deno.serve({ port: config.port }, app.fetch);
+serve({
+  fetch: app.fetch,
+  port: config.port,
+  hostname: "0.0.0.0",
+});

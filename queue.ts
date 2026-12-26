@@ -90,6 +90,7 @@ export class ValkeyQueue implements QueueManager {
 
     const queueKey = `queue:${this.config.name}`;
     const dlqKey = `dlq:${this.config.name}`;
+    const statsKey = `stats:${this.config.name}`;
 
     // Push to queue (RPUSH)
     await this.client.rPush(queueKey, JSON.stringify(task));
@@ -105,6 +106,7 @@ export class ValkeyQueue implements QueueManager {
   async dequeue(): Promise<QueuedTask | null> {
     const queueKey = `queue:${this.config.name}`;
     const dlqKey = `dlq:${this.config.name}`;
+    const statsKey = `stats:${this.config.name}`;
 
     // Try to get from main queue
     const raw = await this.client.lPop(queueKey);
@@ -164,6 +166,7 @@ export class ValkeyQueue implements QueueManager {
   }
 
   async nack(task: QueuedTask, retry: boolean): Promise<void> {
+    const queueKey = `queue:${this.config.name}`;
     const dlqKey = `dlq:${this.config.name}`;
     const statsKey = `stats:${this.config.name}`;
 

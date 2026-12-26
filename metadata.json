@@ -1,0 +1,6 @@
+{
+  "name": "V8Box",
+  "description": "Lightweight serverless platform and edge compute runtime with workers, pages, database explorer, and S3 storage.",
+  "requestFramePermissions": [],
+  "capabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

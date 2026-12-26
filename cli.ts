@@ -13,8 +13,16 @@ import { RedisDurableObject } from "./durable_objects.ts";
 import { RedisCache } from "./cache_purge.ts";
 import { RateLimiter } from "./rate_limit.ts";
 
+const exit = (code = 0): void => {
+  if (typeof Deno !== "undefined") {
+    Deno.exit(code);
+  } else {
+    process.exit(code);
+  }
+};
+
 async function main(): Promise<void> {
-  const args = Deno.args;
+  const args = typeof Deno !== "undefined" ? Deno.args : process.argv.slice(2);
   const command = args[0];
 
   if (!command) {
@@ -42,7 +50,7 @@ Examples:
   deno run --allow-env --allow-read --allow-write cli.ts queue:send --queue api --payload {"cmd":"deploy"}
   deno run --allow-env --allow-read --allow-write cli.ts queue:pull --queue api
 `);
-    Deno.exit(0);
+    exit(0);
   }
 
   try {
@@ -52,7 +60,7 @@ Examples:
         const payload = args.find(a => a.startsWith("--payload="));
         if (!queueName || !payload) {
           console.error("❌ Missing required args: --queue=NAME --payload={...}");
-          Deno.exit(1);
+          exit(1);
         }
         const queue = new ValkeyQueue({ name: queueName.replace("--queue=", "") });
         await queue.connect();
@@ -65,7 +73,7 @@ Examples:
         const queueName = args.find(a => a.startsWith("--queue="));
         if (!queueName) {
           console.error("❌ Missing required arg: --queue=NAME");
-          Deno.exit(1);
+          exit(1);
         }
         const queue = new ValkeyQueue({ name: queueName.replace("--queue=", "") });
         await queue.connect();
@@ -93,7 +101,7 @@ Examples:
         const objName = args.find(a => a.startsWith("--name="));
         if (!objName) {
           console.error("❌ Missing required arg: --name=OBJECT_NAME");
-          Deno.exit(1);
+          exit(1);
         }
         const obj = new RedisDurableObject<unknown>({ prefix: "durable" });
         await obj.connect();
@@ -109,7 +117,7 @@ Examples:
         const data = args.find(a => a.startsWith("--data="));
         if (!objName || !data) {
           console.error("❌ Missing required args: --name=OBJECT_NAME --data={...}");
-          Deno.exit(1);
+          exit(1);
         }
         const obj = new RedisDurableObject<unknown>({ prefix: "durable" });
         await obj.connect();
@@ -123,7 +131,7 @@ Examples:
         const objName = args.find(a => a.startsWith("--name="));
         if (!objName) {
           console.error("❌ Missing required arg: --name=OBJECT_NAME");
-          Deno.exit(1);
+          exit(1);
         }
         const obj = new RedisDurableObject<unknown>({ prefix: "durable" });
         await obj.connect();
@@ -146,7 +154,7 @@ Examples:
         const value = args.find(a => a.startsWith("--value="));
         if (!key || !value) {
           console.error("❌ Missing required args: --key=KEY --value={...}");
-          Deno.exit(1);
+          exit(1);
         }
         const cache = new RedisCache();
         await cache.connect();
@@ -159,7 +167,7 @@ Examples:
         const key = args.find(a => a.startsWith("--key="));
         if (!key) {
           console.error("❌ Missing required arg: --key=KEY");
-          Deno.exit(1);
+          exit(1);
         }
         const cache = new RedisCache();
         await cache.connect();
@@ -181,7 +189,7 @@ Examples:
           console.log(`🗑️ Purged ${count} keys matching pattern '${pattern.replace("--pattern=", "")}'`);
         } else {
           console.error("❌ Missing required arg: --tag=TAG or --pattern=PATTERN");
-          Deno.exit(1);
+          exit(1);
         }
         break;
       }
@@ -200,7 +208,7 @@ Examples:
         const endpoint = args.find(a => a.startsWith("--endpoint="));
         if (!ip || !ruleId) {
           console.error("❌ Missing required args: --ip=IP --rule=RULE_ID [--endpoint=/path]");
-          Deno.exit(1);
+          exit(1);
         }
         const limiter = new RateLimiter();
         await limiter.connect();
@@ -219,14 +227,14 @@ Examples:
 
       default:
         console.error(`❌ Unknown command: ${command}`);
-        Deno.exit(1);
+        exit(1);
     }
   } catch (error) {
     console.error(`❌ Error: ${error.message}`);
-    Deno.exit(1);
+    exit(1);
   }
 }
 
-if (import.meta.main) {
+if (typeof Deno !== "undefined" ? (import.meta as any).main : (process.argv[1] && process.argv[1].endsWith("cli.ts"))) {
   main();
 }
