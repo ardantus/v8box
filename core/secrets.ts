@@ -1,0 +1,183 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+
+export type EnvironmentName = "development" | "staging" | "production";
+
+export interface EncryptedSecretRecord {
+  projectId: string;
+  environment: EnvironmentName;
+  key: string;
+  iv: string;
+  tag: string;
+  ciphertext: string;
+  version: number;
+  updatedAt: string;
+}
+
+export interface RouteRecord {
+  id: string;
+  projectId: string;
+  hostname: string;
+  pattern: string;
+  targetType: "worker" | "pages";
+  targetName: string;
+  tlsMode: "local" | "caddy-auto" | "cloudflare";
+  createdAt: string;
+}
+
+/**
+ * M12: AES-256-GCM Encrypted Secrets Store + Environment & Custom Domain Routing Registry.
+ */
+export class SecretStore {
+  private keyBuf: Buffer;
+  private filePath: string;
+  private secrets = new Map<string, EncryptedSecretRecord>();
+
+  constructor(masterKey: string, filePath = "./storage/secrets.enc.json") {
+    this.keyBuf = crypto.createHash("sha256").update(masterKey || "v8box-dev-master-key").digest();
+    this.filePath = filePath;
+    this.load();
+  }
+
+  private mapKey(projectId: string, env: EnvironmentName, key: string): string {
+    return `${projectId}::${env}::${key}`;
+  }
+
+  private load(): void {
+    if (!fs.existsSync(this.filePath)) return;
+    try {
+      const raw = JSON.parse(fs.readFileSync(this.filePath, "utf8")) as EncryptedSecretRecord[];
+      for (const r of raw) {
+        if (r && r.projectId && r.key) {
+          this.secrets.set(this.mapKey(r.projectId, r.environment, r.key), r);
+        }
+      }
+    } catch {
+      // Ignore corrupt file
+    }
+  }
+
+  private save(): void {
+    fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
+    fs.writeFileSync(this.filePath, JSON.stringify(Array.from(this.secrets.values()), null, 2), "utf8");
+  }
+
+  put(projectId: string, environment: EnvironmentName, key: string, plaintextValue: string): { key: string; version: number } {
+    if (!/^[A-Z_][A-Z0-9_]*$/i.test(key)) throw new Error(`Invalid secret key: ${key}`);
+    const mk = this.mapKey(projectId, environment, key);
+    const prev = this.secrets.get(mk);
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv("aes-256-gcm", this.keyBuf, iv);
+    const encrypted = Buffer.concat([cipher.update(plaintextValue, "utf8"), cipher.final()]);
+    const tag = cipher.getAuthTag();
+
+    const record: EncryptedSecretRecord = {
+      projectId,
+      environment,
+      key,
+      iv: iv.toString("hex"),
+      tag: tag.toString("hex"),
+      ciphertext: encrypted.toString("hex"),
+      version: (prev?.version || 0) + 1,
+      updatedAt: new Date().toISOString(),
+    };
+    this.secrets.set(mk, record);
+    this.save();
+    return { key, version: record.version };
+  }
+
+  /** Runtime-only decryption; never expose in ordinary list APIs */
+  decryptForRuntime(projectId: string, environment: EnvironmentName, key: string): string | null {
+    const rec = this.secrets.get(this.mapKey(projectId, environment, key));
+    if (!rec) return null;
+    const decipher = crypto.createDecipheriv("aes-256-gcm", this.keyBuf, Buffer.from(rec.iv, "hex"));
+    decipher.setAuthTag(Buffer.from(rec.tag, "hex"));
+    const decrypted = Buffer.concat([
+      decipher.update(Buffer.from(rec.ciphertext, "hex")),
+      decipher.final(),
+    ]);
+    return decrypted.toString("utf8");
+  }
+
+  /** Masked list safe for UI and API responses */
+  listMasked(projectId?: string, environment?: EnvironmentName): Array<{
+    projectId: string;
+    environment: EnvironmentName;
+    key: string;
+    version: number;
+    updatedAt: string;
+    maskedValue: string;
+  }> {
+    return Array.from(this.secrets.values())
+      .filter((r) => (!projectId || r.projectId === projectId) && (!environment || r.environment === environment))
+      .map((r) => ({
+        projectId: r.projectId,
+        environment: r.environment,
+        key: r.key,
+        version: r.version,
+        updatedAt: r.updatedAt,
+        maskedValue: "••••••••",
+      }));
+  }
+
+  delete(projectId: string, environment: EnvironmentName, key: string): boolean {
+    const ok = this.secrets.delete(this.mapKey(projectId, environment, key));
+    if (ok) this.save();
+    return ok;
+  }
+}
+
+export class RouteRegistry {
+  private routes = new Map<string, RouteRecord>();
+  private filePath: string;
+
+  constructor(filePath = "./storage/routes.json") {
+    this.filePath = filePath;
+    this.load();
+  }
+
+  private load(): void {
+    if (!fs.existsSync(this.filePath)) return;
+    try {
+      const raw = JSON.parse(fs.readFileSync(this.filePath, "utf8")) as RouteRecord[];
+      for (const r of raw) if (r?.id) this.routes.set(r.id, r);
+    } catch {
+      // Ignore
+    }
+  }
+
+  private save(): void {
+    fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
+    fs.writeFileSync(this.filePath, JSON.stringify(Array.from(this.routes.values()), null, 2), "utf8");
+  }
+
+  add(input: Omit<RouteRecord, "id" | "createdAt">): RouteRecord {
+    if (!/^[a-z0-9.-]+$/i.test(input.hostname)) {
+      throw new Error(`Invalid hostname: ${input.hostname}`);
+    }
+    const rec: RouteRecord = {
+      ...input,
+      id: crypto.randomUUID(),
+      createdAt: new Date().toISOString(),
+    };
+    this.routes.set(rec.id, rec);
+    this.save();
+    return rec;
+  }
+
+  list(): RouteRecord[] {
+    return Array.from(this.routes.values());
+  }
+
+  resolve(hostname: string, reqPath: string): RouteRecord | null {
+    const cleanHost = hostname.split(":")[0].toLowerCase();
+    for (const r of this.routes.values()) {
+      if (r.hostname.toLowerCase() !== cleanHost) continue;
+      if (r.pattern === "/*" || reqPath === r.pattern || (r.pattern.endsWith("/*") && reqPath.startsWith(r.pattern.slice(0, -1)))) {
+        return r;
+      }
+    }
+    return null;
+  }
+}

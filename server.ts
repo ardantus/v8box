@@ -48,6 +48,25 @@ import {
 } from "./core/security.ts";
 import { ProjectStore } from "./core/projects.ts";
 import type { ResourceKind } from "./core/projects.ts";
+import { CronRegistry } from "./core/cron.ts";
+import { SecretStore, RouteRegistry } from "./core/secrets.ts";
+import { DeploymentStore } from "./core/deployments.ts";
+import { TelemetryStore } from "./core/observability.ts";
+import { BackupManager } from "./core/backup.ts";
+import {
+    renderProjectsPage,
+    renderCronPage,
+    renderKvPage,
+    renderDurableObjectsPage,
+    renderQueuesPage,
+    renderRoutesPage,
+    renderTokensPage,
+    renderSecretsPage,
+    renderAuditPage,
+    renderObservabilityPage,
+    renderDeploymentsPage,
+    renderBackupsPage,
+} from "./ui/platform-pages.ts";
 
 // ============================================================================
 // CONFIGURATION
@@ -452,6 +471,12 @@ const loginRateLimiter = new LoginRateLimiter(5, 15 * 60 * 1000);
 const apiTokenStore = new ApiTokenStore("./storage/api-tokens.json");
 const auditLogger = new AuditLogger("./logs/audit.jsonl");
 const projectStore = new ProjectStore("./storage/projects.json");
+const cronRegistry = new CronRegistry("./storage/crons.json");
+const secretStore = new SecretStore(Deno.env.get("V8BOX_MASTER_KEY") || config.adminPassword, "./storage/secrets.enc.json");
+const routeRegistry = new RouteRegistry("./storage/routes.json");
+const deploymentStore = new DeploymentStore("./storage/deployments.json", "./storage/artifacts");
+const telemetryStore = new TelemetryStore("./logs/telemetry.jsonl");
+const backupManager = new BackupManager("./storage/backups");
 
 // Admin authentication middleware (M01: real sessions, rate limiting, bearer tokens)
 async function adminAuth(c: Context, next: Next) {
@@ -740,6 +765,21 @@ app.get("/admin/catalog", adminAuth, (c) => {
 app.get("/admin/cloudflare", adminAuth, (c) => {
     return c.html(renderCloudflareIntegrationPage(c.get("hostname") || ""));
 });
+
+// Active Platform UI Routes (M02-M17)
+app.get("/admin/projects", adminAuth, (c) => c.html(renderProjectsPage(projectStore.list(), c.get("hostname") || "")));
+app.get("/admin/cron", adminAuth, (c) => c.html(renderCronPage(cronRegistry.list(), c.get("hostname") || "")));
+app.get("/admin/kv", adminAuth, (c) => c.html(renderKvPage([], c.get("hostname") || "")));
+app.get("/admin/durable-objects", adminAuth, (c) => c.html(renderDurableObjectsPage([], c.get("hostname") || "")));
+app.get("/admin/queues", adminAuth, (c) => c.html(renderQueuesPage([], c.get("hostname") || "")));
+app.get("/admin/routes", adminAuth, (c) => c.html(renderRoutesPage(routeRegistry.list(), c.get("hostname") || "")));
+app.get("/admin/tokens", adminAuth, (c) => c.html(renderTokensPage(apiTokenStore.list(), c.get("hostname") || "")));
+app.get("/admin/secrets", adminAuth, (c) => c.html(renderSecretsPage(secretStore.listMasked(), c.get("hostname") || "")));
+app.get("/admin/audit", adminAuth, (c) => c.html(renderAuditPage(auditLogger.recent(50), c.get("hostname") || "")));
+app.get("/admin/observability", adminAuth, (c) => c.html(renderObservabilityPage(telemetryStore.summarize(), telemetryStore.recent(50), c.get("hostname") || "")));
+app.get("/admin/deployments", adminAuth, (c) => c.html(renderDeploymentsPage(deploymentStore.list(), c.get("hostname") || "")));
+app.get("/admin/backups", adminAuth, (c) => c.html(renderBackupsPage(backupManager.listBackups(), c.get("hostname") || "")));
+app.get("/metrics", adminAuth, (c) => c.text(telemetryStore.toPrometheusText(), 200, { "Content-Type": "text/plain; version=0.0.4" }));
 
 // Worker Detail - Code Editor + Logs
 app.get("/admin/worker/:name", adminAuth, async (c) => {

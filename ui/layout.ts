@@ -34,8 +34,8 @@ const NAV_GROUPS: NavGroup[] = [
     title: "Overview",
     items: [
       { id: "dashboard", label: "Dashboard", icon: "layout-dashboard", href: "/admin" },
+      { id: "projects", label: "Projects", icon: "folder", href: "/admin/projects" },
       { id: "catalog", label: "Service Catalog", icon: "grid", href: "/admin/catalog" },
-      { id: "activity", label: "Activity", icon: "activity", planned: true },
     ],
   },
   {
@@ -43,7 +43,7 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { id: "workers", label: "Workers", icon: "cpu", href: "/admin/workers" },
       { id: "pages", label: "Pages", icon: "globe", href: "/admin/pages" },
-      { id: "cron", label: "Cron Triggers", icon: "clock", planned: true },
+      { id: "cron", label: "Cron Triggers", icon: "clock", href: "/admin/cron" },
       { id: "workflows", label: "Workflows", icon: "layers", planned: true },
       { id: "containers", label: "Containers", icon: "server", planned: true },
     ],
@@ -53,20 +53,17 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { id: "database", label: "SQL Database", icon: "database", href: "/admin/database" },
       { id: "s3", label: "Object Storage", icon: "hard-drive", href: "/admin/s3" },
-      { id: "kv", label: "KV Storage", icon: "layers", planned: true },
-      { id: "durable-objects", label: "Durable Objects", icon: "server", planned: true },
-      { id: "queues", label: "Queues", icon: "activity", planned: true },
+      { id: "kv", label: "KV Storage", icon: "layers", href: "/admin/kv" },
+      { id: "durable-objects", label: "Durable Objects", icon: "server", href: "/admin/durable-objects" },
+      { id: "queues", label: "Queues", icon: "activity", href: "/admin/queues" },
       { id: "vector", label: "Vector Database", icon: "database", planned: true },
     ],
   },
   {
     title: "Networking",
     items: [
+      { id: "routes", label: "Routes & Domains", icon: "globe", href: "/admin/routes" },
       { id: "cloudflare", label: "Cloudflare Integration", icon: "cloud", href: "/admin/cloudflare" },
-      { id: "domains", label: "Domains", icon: "globe", planned: true },
-      { id: "routes", label: "Routes", icon: "chevron-right", planned: true },
-      { id: "dns", label: "DNS", icon: "globe", planned: true },
-      { id: "ssl", label: "SSL/TLS", icon: "lock", planned: true },
     ],
   },
   {
@@ -80,28 +77,22 @@ const NAV_GROUPS: NavGroup[] = [
   {
     title: "Security",
     items: [
-      { id: "access", label: "Access Management", icon: "shield", planned: true },
-      { id: "api-tokens", label: "API Tokens", icon: "lock", planned: true },
-      { id: "secrets", label: "Secrets", icon: "lock", planned: true },
-      { id: "rate-limiting", label: "Rate Limiting", icon: "shield", planned: true },
-      { id: "audit-logs", label: "Audit Logs", icon: "terminal", planned: true },
+      { id: "api-tokens", label: "API Tokens", icon: "lock", href: "/admin/tokens" },
+      { id: "secrets", label: "Secrets", icon: "shield", href: "/admin/secrets" },
+      { id: "audit-logs", label: "Audit Logs", icon: "terminal", href: "/admin/audit" },
     ],
   },
   {
     title: "Observability",
     items: [
-      { id: "analytics", label: "Analytics", icon: "activity", planned: true },
-      { id: "metrics", label: "Metrics", icon: "activity", planned: true },
-      { id: "logs", label: "Logs", icon: "terminal", planned: true },
-      { id: "health", label: "System Health", icon: "server", planned: true },
+      { id: "observability", label: "Logs & Metrics", icon: "activity", href: "/admin/observability" },
     ],
   },
   {
     title: "Platform Management",
     items: [
-      { id: "deployments", label: "Deployments", icon: "upload", planned: true },
-      { id: "backup", label: "Backup & Restore", icon: "hard-drive", planned: true },
-      { id: "settings", label: "System Settings", icon: "settings", planned: true },
+      { id: "deployments", label: "Deployments", icon: "upload", href: "/admin/deployments" },
+      { id: "backup", label: "Backup & Restore", icon: "hard-drive", href: "/admin/backups" },
     ],
   },
 ];

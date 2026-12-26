@@ -1,27 +1,29 @@
-# V8Box Implementation Roadmap
+# V8Box Private Edition Roadmap
 
-| Milestone | Title | Status |
-| --- | --- | --- |
-| M00 | Baseline audit and deployment repair | VERIFIED |
-| M01 | Security foundation | VERIFIED |
-| M02 | Projects and resource management | VERIFIED |
-| M03 | Real Workerd runtime | VERIFIED |
-| M04 | Worker lifecycle and service bindings | VERIFIED |
-| M05 | Pages and static assets | PLANNED |
-| M06 | D1-compatible SQL database service | VERIFIED |
-| M07 | R2-compatible object storage service | VERIFIED |
-| M08 | KV and Cache | VERIFIED |
-| M09 | Reliable queues | VERIFIED |
-| M10 | Cron Triggers | VERIFIED |
-| M11 | Durable Objects and stateful actors | PLANNED |
-| M12 | Secrets, environments and routing | PLANNED |
-| M13 | Deployment versioning and rollback | PLANNED |
-| M14 | Real observability | PLANNED |
-| M15 | Cloudflare integration | PLANNED |
-| M16 | Developer CLI | PLANNED |
-| M17 | Backup and disaster recovery | PLANNED |
-| M18 | Optional advanced developer services | PLANNED |
-| M19 | Multi-user and tenant isolation | DEFERRED |
-| M20 | Multi-node and high availability | DEFERRED |
-| M21 | Commercial provider edition | PLANNED |
-| M22 | Compatibility testing and release readiness | PLANNED |
+V8Box is a lightweight, self-hosted, local-first serverless developer platform for private infrastructure, providing Workers-compatible compute, static hosting, data services, background jobs and optional Cloudflare integration.
+
+| Milestone | Title | Category | Status |
+| --- | --- | --- | --- |
+| M00 | Baseline audit and deployment repair | Private Edition Required | VERIFIED |
+| M01 | Security foundation | Private Edition Required | VERIFIED |
+| M02 | Projects and resource management | Private Edition Required | VERIFIED |
+| M03 | Real Workerd runtime adapter | Private Edition Required | VERIFIED |
+| M04 | Worker lifecycle and service bindings | Private Edition Required | VERIFIED |
+| M05 | Pages manifests, headers & redirects | Private Edition Required | VERIFIED |
+| M06 | D1-compatible SQL database service | Private Edition Required | VERIFIED |
+| M07 | R2-compatible object storage service | Private Edition Required | VERIFIED |
+| M08 | KV and Cache | Private Edition Required | VERIFIED |
+| M09 | Reliable durable queues | Private Edition Required | VERIFIED |
+| M10 | Persistent Cron Triggers | Private Edition Required | VERIFIED |
+| M11 | Durable Objects and persistent actors | Private Edition Required | VERIFIED |
+| M12 | Secrets, environments and routing | Private Edition Required | VERIFIED |
+| M13 | Deployment versioning, preview & rollback | Private Edition Required | VERIFIED |
+| M14 | Real observability & Prometheus metrics | Private Edition Required | VERIFIED |
+| M15 | Optional Cloudflare integration | Private Edition Required | VERIFIED |
+| M16 | Developer CLI (`cli.ts`) | Private Edition Required | VERIFIED |
+| M17 | Backup and restore | Private Edition Required | VERIFIED |
+| M22 | Private Edition release validation | Private Edition Required | VERIFIED |
+| M18 | Optional advanced developer services | Optional | PLANNED |
+| M19 | Multi-user and tenant isolation | Deferred | DEFERRED |
+| M20 | Multi-node and high availability | Deferred | DEFERRED |
+| M21 | Commercial provider edition (WHMCS/Billing) | Excluded | OUT_OF_SCOPE |
