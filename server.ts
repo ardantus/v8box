@@ -2353,6 +2353,7 @@ app.all("/run/:func", async (c) => {
             status: "success",
             duration,
         });
+        telemetryStore.record({ method: c.req.method, path: `/run/${funcName}`, status: 200, durationMs: duration, workerName: funcName });
 
         return c.json<ApiResponse>({
             success: true,
@@ -2370,6 +2371,7 @@ app.all("/run/:func", async (c) => {
             duration,
             error: errorMessage,
         });
+        telemetryStore.record({ method: c.req.method, path: `/run/${funcName}`, status: 500, durationMs: duration, workerName: funcName, error: errorMessage });
 
         return c.json<ApiResponse>({
             success: false,

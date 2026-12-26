@@ -355,8 +355,7 @@ export function renderWorkersListPage(workers: WorkerListItem[], workerBaseUrl: 
           <td class="text-sm text-muted">${(w.size / 1024).toFixed(2)} KB${w.modified ? ` · ${escapeHtml(w.modified)}` : ""}</td>
           <td class="text-right">
             <div class="flex items-center gap-2" style="justify-content:flex-end;">
-              <a href="${escapeHtml(endpoint)}" target="_blank" class="v8-btn v8-btn-sm" title="Run worker">${icon("play", 13)}Run</a>
-              <a href="/admin/worker/${encodeURIComponent(w.name)}" class="v8-btn v8-btn-sm">${icon("edit", 13)}Edit</a>
+              <a href="/admin/worker/${encodeURIComponent(w.name)}" class="v8-btn v8-btn-sm" title="Open & test worker inline">${icon("play", 13)}Test / Edit</a>
               <button type="button" onclick="deleteWorker('${escapeHtml(w.name)}')" class="v8-btn v8-btn-danger v8-btn-sm">${icon("trash", 13)}Delete</button>
             </div>
           </td>
@@ -445,6 +444,18 @@ export function renderWorkerEditorPage(
   const lineCount = Math.max(code.split("\n").length, 20);
   const lineNumbers = Array.from({ length: lineCount }, (_, i) => i + 1).join("\n");
 
+  // Compute real execution metrics from actual ./logs/<func>.log lines
+  let totalRuns = 0, successRuns = 0, errorRuns = 0, totalDuration = 0;
+  for (const line of logs) {
+    totalRuns++;
+    if (line.includes("SUCCESS")) successRuns++;
+    else if (line.includes("ERROR")) errorRuns++;
+    const m = line.match(/Duration:\s*(\d+)ms/);
+    if (m) totalDuration += Number(m[1]);
+  }
+  const avgDuration = totalRuns > 0 ? Math.round(totalDuration / totalRuns) : 0;
+  const successRate = totalRuns > 0 ? `${Math.round((successRuns / totalRuns) * 100)}%` : "N/A";
+
   const content = `
     <div class="v8-page-header">
       <div>
@@ -456,13 +467,21 @@ export function renderWorkerEditorPage(
       </div>
       <div class="flex items-center gap-2 flex-wrap">
         <button type="button" onclick="copyCode()" class="v8-btn">${icon("copy", 14)}Copy Code</button>
-        <button type="button" onclick="testWorker()" class="v8-btn v8-btn-secondary">${icon("play", 14)}Test Run</button>
+        <button type="button" onclick="switchWorkerTab('test')" class="v8-btn v8-btn-secondary">${icon("play", 14)}Test Runner</button>
         <button type="button" onclick="saveCode()" class="v8-btn v8-btn-primary">${icon("save", 14)}Save Worker</button>
       </div>
     </div>
 
+    <div class="v8-grid v8-grid-4 mb-5">
+      <div class="v8-stat"><div class="v8-stat-label"><span>Recorded Runs</span>${icon("activity", 15)}</div><div class="v8-stat-value">${totalRuns}</div><div class="v8-stat-meta">From last 50 logs</div></div>
+      <div class="v8-stat"><div class="v8-stat-label"><span>Success Rate</span>${icon("check", 15)}</div><div class="v8-stat-value">${successRate}</div><div class="v8-stat-meta">${successRuns} ok · ${errorRuns} err</div></div>
+      <div class="v8-stat"><div class="v8-stat-label"><span>Avg Latency</span>${icon("clock", 15)}</div><div class="v8-stat-value">${totalRuns > 0 ? `${avgDuration} ms` : "N/A"}</div><div class="v8-stat-meta">Measured execution time</div></div>
+      <div class="v8-stat"><div class="v8-stat-label"><span>Code Size</span>${icon("file-code", 15)}</div><div class="v8-stat-value">${(code.length / 1024).toFixed(2)} KB</div><div class="v8-stat-meta">${code.split("\n").length} lines</div></div>
+    </div>
+
     <div class="v8-tabs" role="tablist">
       <button type="button" class="v8-tab active" data-tab="editor" onclick="switchWorkerTab('editor')">${icon("file-code", 14)}Code Editor</button>
+      <button type="button" class="v8-tab" data-tab="test" onclick="switchWorkerTab('test')">${icon("play", 14)}Test Request</button>
       <button type="button" class="v8-tab" data-tab="overview" onclick="switchWorkerTab('overview')">${icon("layout-dashboard", 14)}Overview</button>
       <button type="button" class="v8-tab" data-tab="logs" onclick="switchWorkerTab('logs')">${icon("terminal", 14)}Logs (${logs.length})</button>
       <button type="button" class="v8-tab" data-tab="settings" onclick="switchWorkerTab('settings')">${icon("settings", 14)}Settings</button>
@@ -473,6 +492,38 @@ export function renderWorkerEditorPage(
     </div>
 
     <div id="message" class="mb-4"></div>
+
+    <div id="tab-test" class="worker-tab-panel" style="display:none;">
+      <div class="v8-grid v8-grid-2">
+        <div class="v8-card">
+          <div class="v8-card-header"><h3 class="v8-card-title">${icon("play", 15)}Request Options (Inline — No New Tab)</h3></div>
+          <div class="v8-card-body">
+            <div class="v8-grid v8-grid-3 mb-3">
+              <div class="v8-field" style="margin-bottom:0;"><label class="v8-label">Method</label><select id="testMethod" class="v8-select"><option value="GET">GET</option><option value="POST">POST</option><option value="PUT">PUT</option><option value="DELETE">DELETE</option></select></div>
+              <div class="v8-field" style="margin-bottom:0;grid-column:span 2;"><label class="v8-label">Query Params (e.g. query=SELECT 1 AS ok)</label><input id="testQuery" class="v8-input v8-mono" placeholder="key=value&foo=bar"></div>
+            </div>
+            <div class="v8-field">
+              <label class="v8-label">JSON Body (for POST / PUT)</label>
+              <textarea id="testBody" rows="4" class="v8-textarea v8-textarea-code" placeholder='{"name":"v8box"}'></textarea>
+            </div>
+            <div class="v8-field">
+              <label class="v8-label">Custom Headers (JSON, optional)</label>
+              <input id="testHeaders" class="v8-input v8-mono" placeholder='{"X-Custom":"1"}'>
+            </div>
+            <button type="button" id="runTestBtn" onclick="testWorker()" class="v8-btn v8-btn-primary">${icon("play", 14)}Send Request</button>
+          </div>
+        </div>
+        <div class="v8-card">
+          <div class="v8-card-header">
+            <h3 class="v8-card-title">${icon("terminal", 15)}Response & Metrics</h3>
+            <div id="testMeta" class="flex gap-2"></div>
+          </div>
+          <div class="v8-card-body">
+            <pre id="testOutput" class="v8-mono text-xs" style="background:var(--bg-code);color:var(--text-code);padding:14px;border-radius:var(--radius-sm);min-height:260px;max-height:420px;overflow:auto;margin:0;">Click "Send Request" to execute the worker inline and inspect status, latency, and response body.</pre>
+          </div>
+        </div>
+      </div>
+    </div>
 
     <div id="tab-editor" class="worker-tab-panel">
       <div class="v8-card">
@@ -631,9 +682,48 @@ export function renderWorkerEditorPage(
     }
 
     async function testWorker() {
+      switchWorkerTab('test');
       const funcName = '${name}'.replace('.ts', '');
-      const workerUrl = ${isLocalhostMode ? "window.location.origin + '/run/' + funcName" : "'http://api." + domain + ":" + port + "/run/' + funcName"};
-      window.open(workerUrl, '_blank');
+      const method = (document.getElementById('testMethod')?.value || 'GET').toUpperCase();
+      const qs = (document.getElementById('testQuery')?.value || '').trim();
+      const rawBody = (document.getElementById('testBody')?.value || '').trim();
+      const rawHeaders = (document.getElementById('testHeaders')?.value || '').trim();
+      const out = document.getElementById('testOutput');
+      const meta = document.getElementById('testMeta');
+
+      let headers = {};
+      if (rawHeaders) {
+        try { headers = JSON.parse(rawHeaders); } catch { out.textContent = 'Invalid JSON in Custom Headers'; return; }
+      }
+      const opts = { method, headers };
+      if (method !== 'GET' && method !== 'HEAD' && rawBody) {
+        headers['Content-Type'] = headers['Content-Type'] || 'application/json';
+        opts.body = rawBody;
+      }
+
+      const baseUrl = ${isLocalhostMode ? "window.location.origin + '/run/' + funcName" : "'http://api." + domain + ":" + port + "/run/' + funcName"};
+      const workerUrl = qs ? (baseUrl + '?' + qs.replace(/^\\?/, '')) : baseUrl;
+
+      out.textContent = 'Running ' + method + ' ' + workerUrl + '...';
+      const t0 = performance.now();
+      try {
+        const res = await fetch(workerUrl, opts);
+        const elapsed = Math.round(performance.now() - t0);
+        const text = await res.text();
+        const bytes = new Blob([text]).size;
+        meta.innerHTML =
+          '<span class="v8-badge ' + (res.ok ? 'v8-badge-success' : 'v8-badge-error') + '">HTTP ' + res.status + '</span>' +
+          '<span class="v8-badge v8-badge-info">' + elapsed + ' ms</span>' +
+          '<span class="v8-badge v8-badge-neutral">' + bytes + ' B</span>';
+        try {
+          out.textContent = JSON.stringify(JSON.parse(text), null, 2);
+        } catch {
+          out.textContent = text;
+        }
+      } catch (err) {
+        meta.innerHTML = '<span class="v8-badge v8-badge-error">Network Error</span>';
+        out.textContent = String(err);
+      }
     }
 
     async function deleteCurrentWorker() {
