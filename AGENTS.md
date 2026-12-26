@@ -2,7 +2,7 @@
 
 ## Repository Baseline
 
-- **Primary Runtime:** Deno (`deno.json`, `deps.ts`, `server.ts`, `docker-compose.yml`).
+- **Primary Runtime:** Deno 2.9.10 with pinned npm dependencies; isolated Workerd adapter (`deno.json`, `deps.ts`, `server.ts`, `docker-compose.yml`).
 - **Node.js Compatibility:** Presentation (`ui/`) and core security/project modules (`core/`) are written in standard TypeScript so they can also be unit- and integration-tested directly on Node.js 24+ (`node --test`) when Deno/Docker are unavailable.
 - **License:** Apache-2.0 (retain unless explicitly instructed otherwise).
 

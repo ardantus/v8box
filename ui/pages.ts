@@ -599,7 +599,13 @@ export function renderWorkerEditorPage(
           <div class="v8-card-body">
             <div class="v8-field"><div class="v8-label">Worker File</div><div class="v8-mono text-sm">functions/${escapeHtml(name)}</div></div>
             <div class="v8-field"><div class="v8-label">HTTP Endpoint</div><div class="v8-mono text-sm">${escapeHtml(endpointDisplay)}</div></div>
-            <div class="v8-field" style="margin-bottom:0;"><div class="v8-label">Runtime</div><span class="v8-badge v8-badge-info">Deno V8 / Workerd-compatible</span></div>
+            <div class="v8-field"><label class="v8-label" for="runtimeKind">Runtime</label><select class="v8-input" id="runtimeKind"><option value="legacy-deno">Legacy Deno (trusted code)</option><option value="workerd">Workerd (isolated fetch handler)</option></select></div>
+            <div class="v8-field"><label class="v8-label" for="compatDate">Compatibility date</label><input type="date" id="compatDate" class="v8-input"></div>
+            <div class="v8-field"><label class="v8-label" for="runtimeProject">Project ID</label><input id="runtimeProject" class="v8-input" value="default"></div>
+            <div class="v8-field"><label class="v8-label" for="runtimeBindings">ENV values / SECRETS key references (JSON)</label><textarea id="runtimeBindings" class="v8-input" rows="4">[]</textarea></div>
+            <label><input type="checkbox" id="runtimeEgress"> Allow public network requests</label>
+            <button type="button" class="v8-btn v8-btn-primary mt-3" onclick="saveRuntime()">Save Runtime</button>
+            <p id="runtimeResult" class="text-xs text-muted"></p>
           </div>
         </div>
         <div class="v8-card">
@@ -634,6 +640,25 @@ export function renderWorkerEditorPage(
       var btn = document.querySelector('.v8-tab[data-tab="' + tabId + '"]');
       if (panel) panel.style.display = '';
       if (btn) btn.classList.add('active');
+      if (tabId === "settings") loadRuntime();
+    }
+
+    async function loadRuntime() {
+      const d=await fetch('/admin/api/workers/${name}/runtime').then(r=>r.json());
+      if(!d.success)return;
+      const v=d.data;
+      document.getElementById('runtimeKind').value=v.runtime||'legacy-deno';
+      document.getElementById('compatDate').value=v.compatibilityDate;
+      document.getElementById('runtimeProject').value=v.projectId||'default';
+      document.getElementById('runtimeBindings').value=JSON.stringify(v.bindings||[],null,2);
+      document.getElementById('runtimeEgress').checked=v.allowEgress===true;
+    }
+    async function saveRuntime() {
+      const msg=document.getElementById('runtimeResult');
+      try {
+        const r=await fetch('/admin/api/workers/${name}/runtime',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({runtime:document.getElementById('runtimeKind').value,compatibilityDate:document.getElementById('compatDate').value,projectId:document.getElementById('runtimeProject').value,bindings:JSON.parse(document.getElementById('runtimeBindings').value),allowEgress:document.getElementById('runtimeEgress').checked})});
+        const d=await r.json();msg.textContent=d.success?'Runtime settings saved':d.error;
+      }catch(e){msg.textContent=String(e);}
     }
 
     function syncLineNumbers() {

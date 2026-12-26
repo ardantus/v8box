@@ -38,13 +38,33 @@ export class DurableObjectStore {
     `);
   }
 
+  importLegacy(file: string): void {
+    if (!fs.existsSync(file)) return;
+    this.db.exec("CREATE TABLE IF NOT EXISTS migration_markers(name TEXT PRIMARY KEY)");
+    if (this.db.prepare("SELECT 1 FROM migration_markers WHERE name='do-json-v1'").get()) return;
+    const entries = JSON.parse(fs.readFileSync(file,"utf8"));
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      for (const row of entries) this.db.prepare("INSERT OR IGNORE INTO do_state(namespace,object_id,key,value,updated_at) VALUES(?,?,?,?,?)")
+        .run(row.namespace,row.objectId,row.key,JSON.stringify(row.value),Date.parse(row.updatedAt)||0);
+      this.db.exec("INSERT INTO migration_markers VALUES('do-json-v1'); COMMIT");
+    } catch(e) { this.db.exec("ROLLBACK"); throw e; }
+  }
+  listEntries() {
+    return (this.db.prepare("SELECT namespace,object_id,key,value,updated_at FROM do_state ORDER BY namespace,object_id,key").all() as any[]).map(r=>{
+      const value=JSON.parse(r.value);
+      return {namespace:r.namespace,objectId:r.object_id,key:r.key,value:typeof value==="string"?value:JSON.stringify(value),updatedAt:new Date(r.updated_at).toISOString()};
+    });
+  }
+
   /** Serialize async operations for the same (namespace, objectId) */
   async runSerialized<T>(namespace: string, objectId: string, fn: () => Promise<T> | T): Promise<T> {
     const lockKey = `${namespace}::${objectId}`;
     const prev = this.locks.get(lockKey) || Promise.resolve();
     const next = prev.then(() => fn());
-    this.locks.set(lockKey, next.catch(() => {}));
-    return await next;
+    const settled = next.catch(() => {});
+    this.locks.set(lockKey, settled);
+    try { return await next; } finally { if (this.locks.get(lockKey) === settled) this.locks.delete(lockKey); }
   }
 
   put(namespace: string, objectId: string, key: string, value: unknown): void {

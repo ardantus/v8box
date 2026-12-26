@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 
 export interface BackupManifest {
   id: string;
@@ -21,7 +22,7 @@ export class BackupManager {
     fs.mkdirSync(this.backupsDir, { recursive: true });
   }
 
-  createBackup(sourcePaths: { label: string; dir: string }[]): BackupManifest {
+  createBackup(sourcePaths: { label: string; dir: string; exclude?: string[]; sqliteSnapshot?: boolean }[]): BackupManifest {
     const id = `v8box-backup-${new Date().toISOString().replace(/[:.]/g, "-")}-${crypto.randomBytes(3).toString("hex")}`;
     const destRoot = path.join(this.backupsDir, id);
     fs.mkdirSync(destRoot, { recursive: true });
@@ -34,6 +35,8 @@ export class BackupManager {
       const walk = (curr: string) => {
         for (const entry of fs.readdirSync(curr, { withFileTypes: true })) {
           const full = path.join(curr, entry.name);
+          const relative = path.relative(src.dir, full).replaceAll(path.sep, "/");
+          if (entry.isSymbolicLink() || src.exclude?.includes(relative) || /(?:-wal|-shm|-journal)$/.test(entry.name)) continue;
           if (entry.isDirectory()) {
             if (entry.name === "backups") continue;
             walk(full);
@@ -41,8 +44,11 @@ export class BackupManager {
             const rel = path.join(src.label, path.relative(src.dir, full)).replaceAll(path.sep, "/");
             const out = path.join(destRoot, "data", rel);
             fs.mkdirSync(path.dirname(out), { recursive: true });
-            const buf = fs.readFileSync(full);
-            fs.writeFileSync(out, buf);
+            if (src.sqliteSnapshot && /\.(?:sqlite|db)$/.test(entry.name) && (!relative.includes("/") || relative.startsWith("d1/"))) {
+              const db = new DatabaseSync(full, { readOnly: true });
+              try { db.prepare("VACUUM INTO ?").run(out); } finally { db.close(); }
+            } else fs.copyFileSync(full,out);
+            const buf = fs.readFileSync(out);
             const sha256 = crypto.createHash("sha256").update(buf).digest("hex");
             files.push({ relPath: rel, size: buf.length, sha256 });
             totalBytes += buf.length;
@@ -77,6 +83,7 @@ export class BackupManager {
   }
 
   verifyBackup(backupId: string): { ok: boolean; checked: number; mismatches: string[] } {
+    if (!/^v8box-backup-[a-zA-Z0-9-]+$/.test(backupId)) return { ok:false,checked:0,mismatches:["Invalid backup ID"] };
     const root = path.join(this.backupsDir, backupId);
     const mp = path.join(root, "manifest.json");
     if (!fs.existsSync(mp)) return { ok: false, checked: 0, mismatches: ["manifest.json missing"] };
@@ -85,8 +92,10 @@ export class BackupManager {
     const mismatches: string[] = [];
 
     for (const f of manifest.files) {
-      const fp = path.join(root, "data", f.relPath);
-      if (!fs.existsSync(fp)) {
+      const base = path.resolve(root,"data");
+      const fp = path.resolve(base,f.relPath);
+      if (!fp.startsWith(base + path.sep)) { mismatches.push("Invalid manifest path"); continue; }
+      if (!fs.existsSync(fp) || !fs.realpathSync(fp).startsWith(fs.realpathSync(base)+path.sep)) {
         mismatches.push(`missing: ${f.relPath}`);
         continue;
       }
@@ -97,6 +106,7 @@ export class BackupManager {
   }
 
   restoreBackup(backupId: string, targetRoot: string): { restoredFiles: number } {
+    if (fs.existsSync(targetRoot) && fs.readdirSync(targetRoot).length) throw new Error("Restore target must be an empty isolated directory");
     const check = this.verifyBackup(backupId);
     if (!check.ok) throw new Error(`Backup verification failed: ${check.mismatches.join(", ")}`);
 

@@ -60,6 +60,23 @@ export class CloudflareIntegrationManager {
     return this.getSafeConfig();
   }
 
+  async readInventory(resource: "accounts" | "zones" | "dns", token: string, fetchImpl: typeof fetch = fetch): Promise<unknown> {
+    if (!this.config.enabled || !token.trim()) throw new Error("Cloudflare integration is disabled or missing credentials");
+    let endpoint: string;
+    if (resource === "accounts") endpoint = "accounts?per_page=50";
+    else if (resource === "zones") endpoint = "zones?per_page=50";
+    else if (resource === "dns") {
+      if (!/^[0-9a-f]{32}$/i.test(this.config.zoneId || "")) throw new Error("A valid zone ID is required");
+      endpoint = `zones/${this.config.zoneId}/dns_records?per_page=100`;
+    } else throw new Error("Unsupported inventory");
+    const response = await fetchImpl(`https://api.cloudflare.com/client/v4/${endpoint}`, {
+      headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(10000), redirect: "error",
+    });
+    const body = await response.json() as { success?: boolean; result?: unknown; result_info?: unknown };
+    if (!response.ok || !body.success) throw new Error(`Cloudflare inventory returned HTTP ${response.status}`);
+    return { items: body.result, pagination: body.result_info };
+  }
+
   async verifyToken(apiToken: string, fetchImpl: typeof fetch = fetch): Promise<{ ok: boolean; status?: string; error?: string }> {
     if (!apiToken.trim()) return { ok: false, error: "Cloudflare API token is required" };
     try {

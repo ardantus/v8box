@@ -130,7 +130,7 @@ export function renderKvPage(items: KvItem[], hostname?: string): string {
     extraTopHtml: formHtml,
     scripts,
     columns: ["Namespace", "Key", "Value", "Updated", "Actions"],
-    rowsHtml: items.map((i) => `<tr><td class="v8-mono"><strong>${escapeHtml(i.namespace)}</strong></td><td class="v8-mono">${escapeHtml(i.key)}</td><td class="v8-mono text-xs">${escapeHtml(i.value.slice(0, 80))}</td><td class="text-xs text-muted">${escapeHtml(i.updatedAt.slice(0, 16).replace("T", " "))}</td><td class="flex gap-2"><button type="button" onclick='editKv(${JSON.stringify(i.namespace)},${JSON.stringify(i.key)},${JSON.stringify(i.value)})' class="v8-btn v8-btn-sm">Edit</button><button type="button" onclick='delKv(${JSON.stringify(i.namespace)},${JSON.stringify(i.key)})' class="v8-btn v8-btn-danger v8-btn-sm">Delete</button></td></tr>`).join(""),
+    rowsHtml: items.map((i) => `<tr><td class="v8-mono"><strong>${escapeHtml(i.namespace)}</strong></td><td class="v8-mono">${escapeHtml(i.key)}</td><td class="v8-mono text-xs">${escapeHtml(i.value.slice(0, 80))}</td><td class="text-xs text-muted">${escapeHtml(i.updatedAt.slice(0, 16).replace("T", " "))}</td><td class="flex gap-2"><button type="button" onclick='editKv(${escapeHtml(JSON.stringify(i.namespace))},${escapeHtml(JSON.stringify(i.key))},${escapeHtml(JSON.stringify(i.value))})' class="v8-btn v8-btn-sm">Edit</button><button type="button" onclick='delKv(${escapeHtml(JSON.stringify(i.namespace))},${escapeHtml(JSON.stringify(i.key))})' class="v8-btn v8-btn-danger v8-btn-sm">Delete</button></td></tr>`).join(""),
     emptyTitle: "No KV entries yet — add one above",
     hostname,
   });
@@ -151,28 +151,29 @@ export function renderDurableObjectsPage(items: DoItem[], hostname?: string): st
     extraTopHtml: formHtml,
     scripts,
     columns: ["Namespace", "Object ID", "Key", "Value", "Actions"],
-    rowsHtml: items.map((o) => `<tr><td class="v8-mono">${escapeHtml(o.namespace)}</td><td class="v8-mono"><strong>${escapeHtml(o.objectId)}</strong></td><td class="v8-mono">${escapeHtml(o.key)}</td><td class="v8-mono text-xs">${escapeHtml(o.value.slice(0, 60))}</td><td class="flex gap-2"><button type="button" onclick='editDo(${JSON.stringify(o.namespace)},${JSON.stringify(o.objectId)},${JSON.stringify(o.key)},${JSON.stringify(o.value)})' class="v8-btn v8-btn-sm">Edit</button><button type="button" onclick='delDo(${JSON.stringify(o.namespace)},${JSON.stringify(o.objectId)},${JSON.stringify(o.key)})' class="v8-btn v8-btn-danger v8-btn-sm">Delete</button></td></tr>`).join(""),
+    rowsHtml: items.map((o) => `<tr><td class="v8-mono">${escapeHtml(o.namespace)}</td><td class="v8-mono"><strong>${escapeHtml(o.objectId)}</strong></td><td class="v8-mono">${escapeHtml(o.key)}</td><td class="v8-mono text-xs">${escapeHtml(o.value.slice(0, 60))}</td><td class="flex gap-2"><button type="button" onclick='editDo(${escapeHtml(JSON.stringify(o.namespace))},${escapeHtml(JSON.stringify(o.objectId))},${escapeHtml(JSON.stringify(o.key))},${escapeHtml(JSON.stringify(o.value))})' class="v8-btn v8-btn-sm">Edit</button><button type="button" onclick='delDo(${escapeHtml(JSON.stringify(o.namespace))},${escapeHtml(JSON.stringify(o.objectId))},${escapeHtml(JSON.stringify(o.key))})' class="v8-btn v8-btn-danger v8-btn-sm">Delete</button></td></tr>`).join(""),
     emptyTitle: "No Durable Object state stored yet — add one above",
     hostname,
   });
 }
 
 export function renderQueuesPage(msgs: QueueMsg[], hostname?: string): string {
-  const formHtml = `<section class="v8-card mb-5"><div class="v8-card-header"><h2 class="v8-card-title">${icon("plus", 15)}Enqueue Message</h2></div><div class="v8-card-body"><div class="v8-grid v8-grid-3" style="align-items:end;"><input id="qName" class="v8-input v8-mono" value="default" placeholder="queue name"><input id="qBody" class="v8-input v8-mono" placeholder='{"job":"send-email"}'><button type="button" onclick="enq()" class="v8-btn v8-btn-primary">Enqueue</button></div></div></section>`;
+  const formHtml = `<section class="v8-card mb-5"><div class="v8-card-header"><h2 class="v8-card-title">${icon("plus", 15)}Enqueue Message</h2></div><div class="v8-card-body"><div class="v8-grid v8-grid-3" style="align-items:end;"><input id="qName" class="v8-input v8-mono" value="default" placeholder="queue name"><input id="qBody" class="v8-input v8-mono" placeholder='{"job":"send-email"}'><button type="button" onclick="enq()" class="v8-btn v8-btn-primary">Enqueue</button></div><button type="button" onclick="pullQ()" class="v8-btn v8-btn-secondary mt-3">Pull one message (30s lease)</button><pre id="qLease" class="v8-mono text-xs"></pre></div></section>`;
   const scripts = `<script>
     async function enq(){const queue=document.getElementById('qName').value.trim(),body=document.getElementById('qBody').value.trim();if(!queue||!body)return alert('Queue & body required');const r=await fetch('/admin/api/queues',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({queue,body})});const d=await r.json();if(d.success)location.reload();else alert(d.error);}
-    async function ackQ(id){const r=await fetch('/admin/api/queues/'+id+'/ack',{method:'POST'});const d=await r.json();if(d.success)location.reload();else alert(d.error);}
+    async function pullQ(){const queue=document.getElementById('qName').value.trim();const r=await fetch('/admin/api/queues/'+encodeURIComponent(queue)+'/pull',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({batchSize:1})});const d=await r.json();document.getElementById('qLease').textContent=JSON.stringify(d,null,2);}
+    async function ackQ(id){const leaseToken=prompt('Lease token returned by Pull');if(!leaseToken)return;const r=await fetch('/admin/api/queues/'+id+'/ack',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({leaseToken})});const d=await r.json();if(d.success)location.reload();else alert(d.error);}
     async function delQ(id){if(!confirm('Delete message?'))return;const r=await fetch('/admin/api/queues/'+id,{method:'DELETE'});const d=await r.json();if(d.success)location.reload();else alert(d.error);}
   </script>`;
   return renderSimpleTablePage({
     title: "Queues",
-    desc: "Durable message queues with Enqueue, Ack, and Delete controls.",
+    desc: "Persistent SQLite queues: enqueue, lease, acknowledge, retry and dead-letter storage. Consumers explicitly pull messages.",
     activeNav: "queues",
     section: "Storage & Databases",
     extraTopHtml: formHtml,
     scripts,
     columns: ["Queue", "Body", "Status", "Created", "Actions"],
-    rowsHtml: msgs.map((m) => `<tr><td class="v8-mono"><strong>${escapeHtml(m.queue)}</strong></td><td class="v8-mono text-xs">${escapeHtml(m.body.slice(0, 70))}</td><td><span class="v8-badge ${m.status === "acked" ? "v8-badge-success" : "v8-badge-info"}">${escapeHtml(m.status)}</span></td><td class="text-xs text-muted">${escapeHtml(m.createdAt.slice(0, 16).replace("T", " "))}</td><td class="flex gap-2">${m.status === "pending" ? `<button type="button" onclick="ackQ('${escapeHtml(m.id)}')" class="v8-btn v8-btn-sm">Ack</button>` : ""}<button type="button" onclick="delQ('${escapeHtml(m.id)}')" class="v8-btn v8-btn-danger v8-btn-sm">Delete</button></td></tr>`).join(""),
+    rowsHtml: msgs.map((m) => `<tr><td class="v8-mono"><strong>${escapeHtml(m.queue)}</strong></td><td class="v8-mono text-xs">${escapeHtml(m.body.slice(0, 70))}</td><td><span class="v8-badge ${m.status === "acked" ? "v8-badge-success" : "v8-badge-info"}">${escapeHtml(m.status)}</span></td><td class="text-xs text-muted">${escapeHtml(m.createdAt.slice(0, 16).replace("T", " "))}</td><td class="flex gap-2">${m.status === "leased" ? `<button type="button" onclick="ackQ('${escapeHtml(m.id)}')" class="v8-btn v8-btn-sm">Ack</button>` : ""}<button type="button" onclick="delQ('${escapeHtml(m.id)}')" class="v8-btn v8-btn-danger v8-btn-sm">Delete</button></td></tr>`).join(""),
     emptyTitle: "No queue messages yet — enqueue one above",
     hostname,
   });
@@ -307,17 +308,17 @@ export function renderSystemSettingsPage(
 }
 
 export function renderBackupsPage(backups: BackupManifest[], hostname?: string): string {
-  const formHtml = `<section class="v8-card mb-5"><div class="v8-card-header"><h2 class="v8-card-title">${icon("hard-drive", 15)}Create Backup Snapshot</h2></div><div class="v8-card-body"><button type="button" onclick="runBk()" class="v8-btn v8-btn-primary">Create Full Local Backup Now</button></div></section>`;
-  const scripts = `<script>async function runBk(){const r=await fetch('/admin/api/backups',{method:'POST'});const d=await r.json();if(d.success)location.reload();else alert(d.error);}</script>`;
+  const formHtml = `<section class="v8-card mb-5"><div class="v8-card-header"><h2 class="v8-card-title">${icon("hard-drive", 15)}Create Backup Snapshot</h2></div><div class="v8-card-body"><button type="button" onclick="runBk()" class="v8-btn v8-btn-primary">Create Local Backup Now</button></div></section>`;
+  const scripts = `<script>async function runBk(){const r=await fetch('/admin/api/backups',{method:'POST'});const d=await r.json();if(d.success){alert(d.data.coverage);location.reload();}else alert(d.error);}async function verifyBk(id){const d=await fetch('/admin/api/backups/'+id+'/verify').then(r=>r.json());alert(JSON.stringify(d.data||d.error));}async function restoreBk(id){if(!confirm('Extract backup into isolated preview directory? Live data is unchanged.'))return;const d=await fetch('/admin/api/backups/'+id+'/restore-preview',{method:'POST'}).then(r=>r.json());alert(JSON.stringify(d.data||d.error));}</script>`;
   return renderSimpleTablePage({
     title: "Backup & Restore",
-    desc: "Manifest-verified SHA-256 backups for private server disaster recovery.",
+    desc: "Manifest-verified local snapshots. Standard remote services require separate backup; restore preview never overwrites live data.",
     activeNav: "backup",
     section: "Platform Management",
     extraTopHtml: formHtml,
     scripts,
-    columns: ["Backup ID", "Created", "Files", "Total Size"],
-    rowsHtml: backups.map((b) => `<tr><td class="v8-mono text-sm"><strong>${escapeHtml(b.id)}</strong></td><td class="text-sm text-muted">${escapeHtml(b.createdAt.slice(0, 19).replace("T", " "))}</td><td>${b.files.length}</td><td>${(b.totalBytes / 1024).toFixed(2)} KB</td></tr>`).join(""),
+    columns: ["Backup ID", "Created", "Files", "Total Size", "Actions"],
+    rowsHtml: backups.map((b) => `<tr><td class="v8-mono text-sm"><strong>${escapeHtml(b.id)}</strong></td><td class="text-sm text-muted">${escapeHtml(b.createdAt.slice(0, 19).replace("T", " "))}</td><td>${b.files.length}</td><td>${(b.totalBytes / 1024).toFixed(2)} KB</td><td><button class="v8-btn v8-btn-sm" onclick="verifyBk('${escapeHtml(b.id)}')">Verify</button> <button class="v8-btn v8-btn-sm" onclick="restoreBk('${escapeHtml(b.id)}')">Restore preview</button></td></tr>`).join(""),
     emptyTitle: "No backups created yet",
     hostname,
   });

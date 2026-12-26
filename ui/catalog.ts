@@ -177,8 +177,9 @@ export function renderCloudflareIntegrationPage(
         <div class="v8-card-body">
           <p class="text-sm text-muted mb-3">Test a scoped Cloudflare API token against Cloudflare's verify endpoint. Tokens are never logged or exposed in UI responses.</p>
           <div class="v8-field"><label class="v8-label">API Token (for verification)</label><input id="cfToken" type="password" class="v8-input v8-mono" placeholder="Paste scoped Cloudflare API token"></div>
-          <button type="button" onclick="verifyCfToken()" class="v8-btn v8-btn-secondary">${icon("check", 14)}Verify Token</button>
+          <label><input type="checkbox" id="cfPersist"> Save verified token encrypted (optional)</label><br><button type="button" onclick="verifyCfToken()" class="v8-btn v8-btn-secondary">${icon("check", 14)}Verify Token</button>
           <div id="cfVerifyMsg" class="mt-3"></div>
+          <div class="flex gap-2 mt-3"><button type="button" class="v8-btn" onclick="readCf('accounts')">Accounts</button><button type="button" class="v8-btn" onclick="readCf('zones')">Zones</button><button type="button" class="v8-btn" onclick="readCf('dns')">DNS records</button></div><pre id="cfInventory" class="v8-mono text-xs"></pre>
         </div>
       </section>
     </div>
@@ -199,13 +200,18 @@ export function renderCloudflareIntegrationPage(
         ? '<div class="v8-alert v8-alert-success">Configuration saved.</div>'
         : '<div class="v8-alert v8-alert-error">' + data.error + '</div>';
     }
+    async function readCf(resource) {
+      const out=document.getElementById('cfInventory');
+      try { const d=await fetch('/admin/api/cloudflare/inventory/'+resource).then(r=>r.json());out.textContent=JSON.stringify(d,null,2); }
+      catch(e){out.textContent=String(e);}
+    }
     async function verifyCfToken() {
       const token = document.getElementById('cfToken').value.trim();
       if (!token) return alert('Enter a token to verify');
       const res = await fetch('/admin/api/cloudflare/verify', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token })
+        body: JSON.stringify({ token, persist: document.getElementById("cfPersist").checked })
       });
       const data = await res.json();
       document.getElementById('cfVerifyMsg').innerHTML = data.success

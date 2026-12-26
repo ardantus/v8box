@@ -1,0 +1,25 @@
+{
+  "name": "v8box",
+  "version": "0.2.1-dev",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "deno run --no-lock --node-modules-dir=manual --allow-all server.ts",
+    "dev": "deno run --no-lock --node-modules-dir=manual --allow-all --watch server.ts",
+    "test": "node --test tests/*.test.ts",
+    "test:server": "bash scripts/test-platform-integration.sh"
+  },
+  "dependencies": {
+    "@aws-sdk/client-s3": "3.1197.0",
+    "@libsql/client": "0.5.6",
+    "deno": "2.9.10",
+    "hono": "4.13.28",
+    "ioredis": "5.11.1",
+    "jszip": "3.10.2",
+    "typescript": "5.9.3",
+    "workerd": "1.20261223.1"
+  }
+}

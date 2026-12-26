@@ -2,6 +2,16 @@
 
 All notable changes to V8Box are documented in this file.
 
+## [0.2.1-dev] - 2026-12-26
+
+- Pinned runtime and dependency lock, actual Lite SQLite/local storage and readiness checks, real authenticated CI.
+- Owner-only control plane, scoped API tokens, host and origin protections, no logged/default password, fail-closed webhook.
+- Real bounded Workerd TypeScript fetch execution with ENV/secret bindings; existing trusted legacy runtime retained.
+- Safe static ZIP serving, redirects/headers/ETag and verified Worker/Pages artifact rollback.
+- SQLite KV/DO/queue UI with idempotent migrations, lease tokens, and opt-in Cron.
+- Local SQLite backup snapshots, checksum verification and isolated restore preview, CLI commands, optional Cloudflare read-only inventory.
+- Accurate feature states and remaining gaps. No claim of production release readiness.
+
 ## [0.2.0-dev] - 2026-12-26
 
 ### Added

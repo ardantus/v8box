@@ -27,6 +27,7 @@ export function buildAssetManifest(projectDir: string): AssetManifestEntry[] {
   const walk = (dir: string) => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       const full = path.join(dir, entry.name);
+      if (entry.isSymbolicLink()) throw new Error("Symbolic links are not supported in Pages artifacts");
       if (entry.isDirectory()) {
         walk(full);
       } else {

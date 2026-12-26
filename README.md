@@ -1,8 +1,16 @@
-# 🚀 V8Box
+# V8Box Private Edition (0.2.1-dev)
 
-[![DB UI Smoke Test](https://github.com/ardantus/v8box/actions/workflows/db-ui-smoke.yml/badge.svg?branch=main)](https://github.com/ardantus/v8box/actions/workflows/db-ui-smoke.yml)
+Lightweight self-hosted single-node serverless platform. No WHMCS, billing, reseller or public signup.
 
-**V8Box** adalah platform *self-hosted serverless* minimalis yang menggabungkan kecepatan **V8 Isolates** dengan ekosistem penyimpanan cloud modern. Bayangkan memiliki Cloudflare (Workers, R2, D1, dan Pages) di dalam satu VPS pribadi Anda.
+Start with [verified features and gaps](docs/IMPLEMENTATION-STATUS.md), [current Lite/Standard deployment](docs/PRIVATE-EDITION-DEPLOYMENT.md), and [test evidence](docs/TEST-REPORT.md). Use `bash install.sh lite` or `bash install.sh standard` from this checkout. No old installer-generated template or fake cookie is needed.
+
+```sh
+npm ci --ignore-scripts
+npm test
+npm run test:server
+```
+
+The historical descriptions below document the original API and architecture; use the current deployment guide for runtime, security, and installation. Older Deno 1 commands, hard-coded test cookies, and one-liner installer references are superseded.
 
 ## ✨ Fitur Utama
 

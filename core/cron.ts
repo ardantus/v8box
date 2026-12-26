@@ -33,7 +33,17 @@ function matchField(field: string, value: number, min: number, max: number): boo
 export function isValidCronExpression(expr: string): boolean {
   const parts = expr.trim().split(/\s+/);
   if (parts.length !== 5) return false;
-  return parts.every((p) => /^(\*|\*\/\d+|\d+(-\d+)?(,\d+(-\d+)?)*)$/.test(p));
+  const bounds = [[0,59],[0,23],[1,31],[1,12],[0,6]];
+  return parts.every((p, i) => {
+    const [min,max] = bounds[i];
+    if (p === "*") return true;
+    if (/^\*\/\d+$/.test(p)) { const n = Number(p.slice(2)); return n >= 1 && n <= max-min+1; }
+    return p.split(",").every(part => {
+      if (!/^\d+(-\d+)?$/.test(part)) return false;
+      const [a,b=a] = part.split("-").map(Number);
+      return a >= min && b <= max && a <= b;
+    });
+  });
 }
 
 export function matchesCronUtc(expr: string, date: Date): boolean {
@@ -76,6 +86,7 @@ export class CronRegistry {
   }
 
   create(workerName: string, expression: string): CronScheduleRecord {
+    if (!/^[a-zA-Z0-9_-]+(?:\.ts)?$/.test(workerName)) throw new Error("Invalid worker name");
     if (!isValidCronExpression(expression)) {
       throw new Error(`Invalid cron expression: ${expression}`);
     }
@@ -97,14 +108,23 @@ export class CronRegistry {
   }
 
   getDueSchedules(now = new Date()): CronScheduleRecord[] {
-    return this.list().filter((s) => s.enabled && !s.running && matchesCronUtc(s.expression, now));
+    return this.list().filter((s) => s.enabled && !s.running && matchesCronUtc(s.expression, now) && (!s.lastRunAt || Math.floor(Date.parse(s.lastRunAt)/60000) !== Math.floor(now.getTime()/60000)));
+  }
+
+  claim(id: string, now = new Date()): boolean {
+    const rec = this.getDueSchedules(now).find(s => s.id === id);
+    if (!rec) return false;
+    rec.running = true;
+    rec.lastRunAt = now.toISOString();
+    this.save();
+    return true;
   }
 
   markResult(id: string, status: "success" | "error"): void {
     const rec = this.schedules.get(id);
     if (!rec) return;
     rec.running = false;
-    rec.lastRunAt = new Date().toISOString();
+    rec.lastRunAt ||= new Date().toISOString();
     rec.lastStatus = status;
     this.save();
   }

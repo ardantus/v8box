@@ -1,34 +1,37 @@
-// Hono Framework
-export { Hono } from "npm:hono@4.0.2";
-export { getCookie, setCookie, deleteCookie } from "npm:hono@4.0.2/cookie";
-export type { Context, Next } from "npm:hono@4.0.2";
-
-// LibSQL
+export { Hono } from "hono";
+export { getCookie, setCookie, deleteCookie } from "hono/cookie";
+export type { Context, Next } from "hono";
 export { createClient } from "@libsql/client";
 export type { Client as LibSQLClient } from "@libsql/client";
 
-// Redis (Valkey)
-export { connect } from "redis";
-export type { Redis } from "redis";
+import RedisClient from "ioredis";
+export type Redis = RedisClient;
+export async function connect(url: string): Promise<RedisClient> {
+  const redis = new RedisClient(url, {
+    lazyConnect: true,
+    connectTimeout: 5000,
+    maxRetriesPerRequest: 1,
+    retryStrategy: null,
+  });
+  redis.on("error", (err) => console.error("Valkey connection error:", err.message));
+  await redis.connect();
+  return redis;
+}
 
-// AWS S3
 export {
-	S3Client,
-	ListObjectsV2Command,
-	ListBucketsCommand,
-	DeleteObjectCommand,
-	DeleteBucketCommand,
-	CopyObjectCommand,
-	PutObjectCommand,
-	GetObjectCommand,
-	CreateBucketCommand,
+  S3Client, ListObjectsV2Command, ListBucketsCommand, DeleteObjectCommand,
+  DeleteBucketCommand, CopyObjectCommand, PutObjectCommand, GetObjectCommand,
+  CreateBucketCommand,
 } from "@aws-sdk/client-s3";
 export type { S3Client as S3ClientType } from "@aws-sdk/client-s3";
-
-// JSZip
 export { default as JSZip } from "jszip";
-
-// Standard Library
-export { exists } from "std/fs/mod.ts";
-export { join, extname, basename } from "std/path/mod.ts";
-export { ensureDir } from "std/fs/ensure_dir.ts";
+export { join, extname, basename } from "node:path";
+import { access, mkdir } from "node:fs/promises";
+export async function exists(filePath: string): Promise<boolean> {
+  try { await access(filePath); return true; }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+}
+export async function ensureDir(dir: string): Promise<void> { await mkdir(dir, { recursive: true }); }

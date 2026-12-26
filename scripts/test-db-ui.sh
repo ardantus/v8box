@@ -3,8 +3,17 @@ set -euo pipefail
 
 BASE_URL="${BASE_URL:-http://localhost:8080}"
 HOST_HEADER="${HOST_HEADER:-admin.localhost}"
-COOKIE_HEADER="${COOKIE_HEADER:-admin_session=authenticated}"
-TEST_DB="${TEST_DB:-uitestdb}"
+COOKIE_HEADER="${COOKIE_HEADER:-}"
+COOKIE_JAR="$(mktemp)"
+trap 'rm -f "$COOKIE_JAR"' EXIT
+if [[ -z "$COOKIE_HEADER" ]]; then
+  : "${ADMIN_PASSWORD:?Set ADMIN_PASSWORD for a disposable test instance}"
+  code="$(curl -sS --max-time 8 -o /dev/null -w '%{http_code}' -c "$COOKIE_JAR" -H "Host: ${HOST_HEADER}" --data-urlencode "username=admin" --data-urlencode "password=${ADMIN_PASSWORD}" "${BASE_URL}/admin/login")"
+  [[ "$code" == "302" ]] || { echo "Login failed: HTTP $code"; exit 1; }
+fi
+auth=(-b "$COOKIE_JAR")
+if [[ -n "$COOKIE_HEADER" ]]; then auth=(-H "Cookie: $COOKIE_HEADER"); fi
+TEST_DB="${TEST_DB:-uitestdb_$(date +%s)_$$}"
 TEST_TABLE="${TEST_TABLE:-uitestitems}"
 
 call_api() {
@@ -14,19 +23,19 @@ call_api() {
   local body="${4-}"
 
   local output_file
-  output_file="/tmp/v8box_${name}.json"
+  output_file="$(mktemp)"
 
   if [[ -n "$body" ]]; then
     curl -m 8 -sS \
       -H "Host: ${HOST_HEADER}" \
-      -H "Cookie: ${COOKIE_HEADER}" \
+      "${auth[@]}" -H "Accept: application/json" \
       -H "Content-Type: application/json" \
       -X "${method}" "${BASE_URL}${path}" \
       -d "${body}" > "${output_file}"
   else
     curl -m 8 -sS \
       -H "Host: ${HOST_HEADER}" \
-      -H "Cookie: ${COOKIE_HEADER}" \
+      "${auth[@]}" -H "Accept: application/json" \
       -X "${method}" "${BASE_URL}${path}" > "${output_file}"
   fi
 
@@ -49,6 +58,7 @@ if not data.get("success"):
 
 print(f"✅ {name}")
 PY
+  rm -f "$output_file"
 }
 
 echo "== V8Box DB UI smoke test =="

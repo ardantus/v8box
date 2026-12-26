@@ -23,6 +23,8 @@ export interface WorkerBindingsRecord {
   compatibilityDate: string;
   routes: string[];
   enabled: boolean;
+  runtime?: "legacy-deno" | "workerd";
+  allowEgress?: boolean;
   bindings: BindingDefinition[];
 }
 
@@ -53,6 +55,8 @@ export class BindingRegistry {
   }
 
   setWorkerBindings(record: WorkerBindingsRecord): WorkerBindingsRecord {
+    if (!/^[a-zA-Z0-9_-]{1,64}(?:\.ts)?$/.test(record.workerName)) throw new Error("Invalid worker name");
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(record.compatibilityDate)) throw new Error("Invalid compatibility date");
     const names = new Set<string>();
     for (const b of record.bindings) {
       if (!/^[A-Z_][A-Z0-9_]*$/i.test(b.name)) {

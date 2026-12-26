@@ -1,12 +1,15 @@
-# V8Box Cloudflare Compatibility Matrix
+# Cloudflare compatibility (documented subset)
 
-| Service | Supported Subset | Unsupported / Differences |
+| Service | Current support | Limitations |
 | --- | --- | --- |
-| **Workers (M03/M04)** | `export default { async fetch(request, env, ctx) }`, Workerd Cap'n Proto config generation, `compatibility_date`, `wrangler.jsonc`/`wrangler.toml` subset | Global edge network, Workers Analytics Engine, mTLS |
-| **Pages (M05)** | ZIP deploy, asset manifests, ETag, `_headers`, `_redirects`, SPA fallback | Cloudflare Edge Functions (Pages Functions) |
-| **D1 (M06)** | `prepare()`, `bind()`, `all()`, `first()`, `run()`, `batch()`, `exec()` backed by local SQLite | Distributed global read replicas, Time Travel |
-| **R2 (M07)** | `put()`, `get()`, `head()`, `delete()`, `list()`, custom metadata, local FS / SeaweedFS / S3 | Object Lock / WORM unless provider supports it |
-| **KV (M08)** | `put()`, `get()`, `delete()`, `list()` with `prefix`, `expirationTtl`, `metadata` (SQLite) | Global eventual consistency across PoPs |
-| **Queues (M09)** | `enqueue()`, `pull()` with lease, `ack()`, `nack()` with exponential backoff, idempotency, DLQ | Cloudflare global queue fan-out |
-| **Cron Triggers (M10)** | 5-field UTC cron expressions, overlap prevention, persistent schedule registry | Sub-minute cron |
-| **Durable Objects (M11)** | Serialized per-object execution, SQLite state, transactions, alarms | Global single-point-of-coordination across regions |
+| Workers | Real Workerd TypeScript fetch handler, ENV and encrypted secret references, opt-in public egress | Trusted legacy function path separate; no full Wrangler compatibility; native state/data bindings not wired |
+| Pages | ZIP, safe extraction, MIME, headers, ETag/304, redirects, explicit SPA rewrite, 404, version rollback | No isolated source build, preview serving or native Pages Functions |
+| D1 | Local SQLite and D1 compatibility module | SQL admin explorer does not imply D1 binding availability |
+| R2 | Real local filesystem bucket provider for Lite; SeaweedFS for Standard | Native Worker R2 binding not wired; no object lock |
+| KV | Persistent SQLite UI/API, TTL | Native Worker binding not wired |
+| Queues | Durable SQLite leases, retry, idempotency, DLQ; explicit consumer pulls | No native queue event delivery |
+| Cron | Opt-in UTC scheduler executes a Worker HTTP/params request | No native scheduled event payload |
+| Durable Objects | Serialized SQLite state and alarm registry | No native actor invocation/alarm delivery/WebSockets |
+| Cloudflare API | Optional encrypted scoped token, verification and account/zone/DNS read-only inventory | Live verification pending; no automatic DNS changes, native deployment, or tunnel provisioning |
+
+Global Cloudflare network and commercial functionality are not required for Private Edition.

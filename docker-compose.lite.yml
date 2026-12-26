@@ -1,0 +1,26 @@
+services:
+  v8box:
+    build: .
+    image: v8box-deno:local
+    working_dir: /app
+    volumes:
+      - .:/app
+      - v8box-lite-node-modules:/app/node_modules
+    ports:
+      - "${V8BOX_BIND_ADDRESS:-127.0.0.1}:8080:8000"
+    environment:
+      - DOMAIN=localhost
+      - PORT=8000
+      - V8BOX_PROFILE=lite
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD:?Set a strong ADMIN_PASSWORD}
+      - V8BOX_MASTER_KEY=${V8BOX_MASTER_KEY:-}
+      - GIT_WEBHOOK_SECRET=${GIT_WEBHOOK_SECRET:-}
+      - V8BOX_ENABLE_CRON=${V8BOX_ENABLE_CRON:-false}
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8000/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 6s
+      retries: 12
+    restart: unless-stopped
+volumes:
+  v8box-lite-node-modules:

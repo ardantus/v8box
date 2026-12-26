@@ -87,7 +87,7 @@ export interface QueueMsg {
   id: string;
   queue: string;
   body: string;
-  status: "pending" | "acked" | "dlq";
+  status: "pending" | "leased" | "acked" | "dlq";
   createdAt: string;
 }
 

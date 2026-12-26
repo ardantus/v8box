@@ -26,9 +26,33 @@ export class KVStore {
         value TEXT NOT NULL,
         metadata TEXT,
         expires_at INTEGER,
+        updated_at INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (namespace, key)
       );
     `);
+    if (!(this.db.prepare("PRAGMA table_info(kv_entries)").all() as {name:string}[]).some(c=>c.name==="updated_at")) this.db.exec("ALTER TABLE kv_entries ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0");
+  }
+
+  /** Import old UI records once; existing SQLite entries win, old JSON remains untouched. */
+  importLegacy(file: string): void {
+    if (!fs.existsSync(file)) return;
+    this.db.exec("CREATE TABLE IF NOT EXISTS migration_markers(name TEXT PRIMARY KEY)");
+    if (this.db.prepare("SELECT 1 FROM migration_markers WHERE name='kv-json-v1'").get()) return;
+    const entries = JSON.parse(fs.readFileSync(file,"utf8"));
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      for (const row of entries) {
+        if (row.expiresAt && row.expiresAt <= Date.now()) continue;
+        this.db.prepare("INSERT OR IGNORE INTO kv_namespaces(name,created_at) VALUES (?,?)").run(row.namespace,row.updatedAt||new Date().toISOString());
+        this.db.prepare("INSERT OR IGNORE INTO kv_entries(namespace,key,value,expires_at,updated_at) VALUES(?,?,?,?,?)")
+          .run(row.namespace,row.key,String(row.value),row.expiresAt ?? null,Date.parse(row.updatedAt)||0);
+      }
+      this.db.exec("INSERT INTO migration_markers VALUES('kv-json-v1'); COMMIT");
+    } catch(e) { this.db.exec("ROLLBACK"); throw e; }
+  }
+
+  listEntries() {
+    return (this.db.prepare("SELECT namespace,key,value,expires_at,updated_at FROM kv_entries WHERE expires_at IS NULL OR expires_at > ? ORDER BY namespace,key").all(Date.now()) as any[]).map(r=>({namespace:r.namespace,key:r.key,value:r.value,expiresAt:r.expires_at??undefined,updatedAt:new Date(r.updated_at||0).toISOString()}));
   }
 
   createNamespace(name: string): void {
@@ -56,14 +80,14 @@ export class KVStore {
     const meta = options?.metadata ? JSON.stringify(options.metadata) : null;
     this.db
       .prepare(`
-        INSERT INTO kv_entries (namespace, key, value, metadata, expires_at)
-        VALUES (?, ?, ?, ?, ?)
+        INSERT INTO kv_entries (namespace, key, value, metadata, expires_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?)
         ON CONFLICT(namespace, key) DO UPDATE SET
           value = excluded.value,
           metadata = excluded.metadata,
-          expires_at = excluded.expires_at
+          expires_at = excluded.expires_at, updated_at = excluded.updated_at
       `)
-      .run(namespace, key, value, meta, expiresAt);
+      .run(namespace, key, value, meta, expiresAt, Date.now());
   }
 
   get(namespace: string, key: string): string | null {

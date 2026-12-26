@@ -10,8 +10,8 @@ http://{$DOMAIN:localhost}, http://*.{$DOMAIN:localhost} {
 	handle @localhost {
 		reverse_proxy v8box:8000 {
 			header_up Host {host}
-			header_up X-Real-IP {remote}
-			header_up X-Forwarded-For {remote}
+			header_up X-Real-IP {remote_host}
+			header_up X-Forwarded-For {remote_host}
 			header_up X-Forwarded-Proto {scheme}
 		}
 	}
@@ -21,8 +21,8 @@ http://{$DOMAIN:localhost}, http://*.{$DOMAIN:localhost} {
 	# Route to V8Box server
 		reverse_proxy v8box:8000 {
 			header_up Host {host}
-			header_up X-Real-IP {remote}
-			header_up X-Forwarded-For {remote}
+			header_up X-Real-IP {remote_host}
+			header_up X-Forwarded-For {remote_host}
 			header_up X-Forwarded-Proto {scheme}
 		}
 	}

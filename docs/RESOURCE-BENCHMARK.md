@@ -1,4 +1,5 @@
 # V8Box Resource Usage Benchmark (M22)
+> Historical baseline only: these numbers were recorded on the earlier Deno 1.40 stack, not on 0.2.1-dev. Remeasure Lite and Standard before claiming current resource targets.
 
 **Measured Date:** 2026-12-26  
 **Host:** Linux Rootless Docker `29.8.0` (31.23 GiB host RAM)  

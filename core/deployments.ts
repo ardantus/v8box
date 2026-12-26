@@ -43,27 +43,29 @@ export class DeploymentStore {
 
   private save(): void {
     fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
-    fs.writeFileSync(this.filePath, JSON.stringify(this.deployments, null, 2), "utf8");
+    fs.writeFileSync(this.filePath + ".tmp", JSON.stringify(this.deployments, null, 2), "utf8");
+    fs.renameSync(this.filePath + ".tmp", this.filePath);
   }
 
   create(params: {
     projectId: string;
     targetType: "worker" | "pages";
     targetName: string;
-    content: string | Buffer;
+    content: string | Uint8Array;
     environment?: "preview" | "production";
     sourceCommit?: string;
     creator?: string;
   }): DeploymentRecord {
+    if (!/^[a-zA-Z0-9_-]+(?:\.ts)?$/.test(params.targetName) || !["worker","pages"].includes(params.targetType)) throw new Error("Invalid deployment target");
     const existing = this.deployments.filter(
-      (d) => d.projectId === params.projectId && d.targetName === params.targetName,
+      (d) => d.projectId === params.projectId && d.targetType === params.targetType && d.targetName === params.targetName,
     );
     const version = existing.length + 1;
     const id = crypto.randomUUID();
     const buf = typeof params.content === "string" ? Buffer.from(params.content, "utf8") : params.content;
     const checksum = crypto.createHash("sha256").update(buf).digest("hex");
 
-    const dir = path.join(this.artifactsDir, params.targetName);
+    const dir = path.join(this.artifactsDir, id);
     fs.mkdirSync(dir, { recursive: true });
     const artifactPath = path.join(dir, `v${version}-${checksum.slice(0, 8)}.artifact`);
     fs.writeFileSync(artifactPath, buf);
@@ -113,12 +115,22 @@ export class DeploymentStore {
     );
   }
 
+  readArtifact(deploymentId: string): { record: DeploymentRecord; content: Uint8Array } {
+    const record = this.deployments.find(d => d.id === deploymentId);
+    if (!record) throw new Error("Deployment not found");
+    const file = fs.realpathSync(record.artifactPath);
+    if (!file.startsWith(fs.realpathSync(this.artifactsDir) + path.sep)) throw new Error("Unsafe artifact path");
+    const content = fs.readFileSync(file);
+    if (crypto.createHash("sha256").update(content).digest("hex") !== record.checksum) throw new Error("Artifact checksum mismatch");
+    return { record, content };
+  }
+
   rollback(deploymentId: string): DeploymentRecord {
     const target = this.deployments.find((d) => d.id === deploymentId);
     if (!target) throw new Error("Deployment not found");
 
     for (const d of this.deployments) {
-      if (d.projectId === target.projectId && d.targetName === target.targetName && d.status === "active") {
+      if (d.projectId === target.projectId && d.targetType === target.targetType && d.targetName === target.targetName && d.environment === "production" && d.status === "active") {
         d.status = "rolled_back";
       }
     }
