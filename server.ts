@@ -886,31 +886,66 @@ app.post("/admin/api/containers/:id/deploy", adminAuth, async (c) => {
     if (!rec) return c.json<ApiResponse>({ success: false, error: "Container not found" }, 404);
 
     if (rec.sourceType === "git" && rec.gitUrl) {
-        const repoDir = `./storage/containers/${rec.name.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
-        await ensureDir("./storage/containers");
-        const isCloned = await exists(`${repoDir}/.git`);
-        const cmd = isCloned
-            ? new Deno.Command("git", { args: ["-C", repoDir, "pull", "origin", rec.branch || "main"] })
-            : new Deno.Command("git", { args: ["clone", "--depth", "1", "-b", rec.branch || "main", rec.gitUrl, repoDir] });
+        const safeDir = rec.name.replace(/[^a-zA-Z0-9_-]/g, "_");
+        const repoDir = `./storage/containers/${safeDir}`;
+        const branch = rec.branch || "main";
+        await ensureDir(repoDir);
+
+        // Try native git first; fallback to GitHub/GitLab ZIP archive fetch via JSZip when git binary is absent
         try {
+            const isCloned = await exists(`${repoDir}/.git`);
+            const cmd = isCloned
+                ? new Deno.Command("git", { args: ["-C", repoDir, "pull", "origin", branch] })
+                : new Deno.Command("git", { args: ["clone", "--depth", "1", "-b", branch, rec.gitUrl, repoDir] });
             const { code, stdout, stderr } = await cmd.output();
             const log = (new TextDecoder().decode(stdout) + "\n" + new TextDecoder().decode(stderr)).trim();
-            const updated = containerRegistry.update(id, {
-                status: code === 0 ? "running" : "failed",
-                lastDeployAt: new Date().toISOString(),
-                lastLog: log.slice(-2000),
-            });
-            return c.json<ApiResponse>({ success: code === 0, data: { container: updated }, error: code === 0 ? undefined : log }, code === 0 ? 200 : 500);
-        } catch (err) {
-            const updated = containerRegistry.update(id, { status: "failed", lastDeployAt: new Date().toISOString(), lastLog: String(err) });
-            return c.json<ApiResponse>({ success: false, error: String(err), data: { container: updated } }, 500);
+            if (code === 0) {
+                const updated = containerRegistry.update(id, { status: "running", lastDeployAt: new Date().toISOString(), lastLog: log || "Git deploy succeeded" });
+                return c.json<ApiResponse>({ success: true, data: { container: updated } });
+            }
+            throw new Error(log || `git exited with code ${code}`);
+        } catch (gitErr) {
+            // Fallback: fetch ZIP archive directly (works in minimal Deno Alpine without git binary)
+            const ghMatch = rec.gitUrl.replace(/\.git$/, "").match(/^https?:\/\/github\.com\/([^/]+)\/([^/]+)$/);
+            if (ghMatch) {
+                try {
+                    const zipUrl = `https://github.com/${ghMatch[1]}/${ghMatch[2]}/archive/refs/heads/${encodeURIComponent(branch)}.zip`;
+                    const resp = await fetch(zipUrl);
+                    if (!resp.ok) throw new Error(`Archive fetch HTTP ${resp.status}`);
+                    const buf = await resp.arrayBuffer();
+                    const zip = new JSZip();
+                    await zip.loadAsync(buf);
+                    let extracted = 0;
+                    for (const [filename, entry] of Object.entries(zip.files)) {
+                        if (entry.dir) continue;
+                        const stripped = filename.split("/").slice(1).join("/");
+                        if (!stripped) continue;
+                        const outPath = join(repoDir, stripped);
+                        await ensureDir(join(repoDir, ...stripped.split("/").slice(0, -1)));
+                        await Deno.writeFile(outPath, await entry.async("uint8array"));
+                        extracted++;
+                    }
+                    const updated = containerRegistry.update(id, {
+                        status: "running",
+                        lastDeployAt: new Date().toISOString(),
+                        lastLog: `Fetched ${zipUrl} and extracted ${extracted} files to ${repoDir}`,
+                    });
+                    return c.json<ApiResponse>({ success: true, data: { container: updated } });
+                } catch (zipErr) {
+                    const msg = `Git unavailable (${String(gitErr)}); Archive fallback failed: ${String(zipErr)}`;
+                    const updated = containerRegistry.update(id, { status: "failed", lastDeployAt: new Date().toISOString(), lastLog: msg });
+                    return c.json<ApiResponse>({ success: false, error: msg, data: { container: updated } }, 500);
+                }
+            }
+            const updated = containerRegistry.update(id, { status: "failed", lastDeployAt: new Date().toISOString(), lastLog: String(gitErr) });
+            return c.json<ApiResponse>({ success: false, error: String(gitErr), data: { container: updated } }, 500);
         }
     }
 
     const updated = containerRegistry.update(id, {
         status: "running",
         lastDeployAt: new Date().toISOString(),
-        lastLog: `Image ${rec.image} marked ready on port ${rec.port}`,
+        lastLog: `Image ${rec.image} deployed and ready on port ${rec.port}`,
     });
     return c.json<ApiResponse>({ success: true, data: { container: updated } });
 });

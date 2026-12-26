@@ -386,9 +386,10 @@ export function renderWorkflowsPage(runs: WorkflowRunRecord[], hostname?: string
 }
 
 export function renderContainersPage(items: ContainerWorkload[], hostname?: string): string {
-  const formHtml = `<section class="v8-card mb-5">
-    <div class="v8-card-header"><h2 class="v8-card-title">${icon("upload", 15)}Deploy Container (Git Repository or Docker Image)</h2></div>
+  const formHtml = `<section class="v8-card mb-5" id="containerFormCard">
+    <div class="v8-card-header"><h2 class="v8-card-title" id="cFormTitle">${icon("upload", 15)}Deploy Container (Git Repository or Docker Image)</h2></div>
     <div class="v8-card-body">
+      <input type="hidden" id="cEditId" value="">
       <div class="v8-grid v8-grid-4 mb-3">
         <div class="v8-field" style="margin-bottom:0;"><label class="v8-label">Source Type</label><select id="cType" class="v8-select" onchange="toggleCSrc()"><option value="git">Git Repository (Railnix-style)</option><option value="image">Docker Image</option></select></div>
         <div class="v8-field" style="margin-bottom:0;"><label class="v8-label">Service Name</label><input id="cName" class="v8-input" placeholder="my-app"></div>
@@ -400,14 +401,60 @@ export function renderContainersPage(items: ContainerWorkload[], hostname?: stri
         <div id="cImgWrap" class="v8-field" style="margin-bottom:0;display:none;"><label class="v8-label">Docker Image</label><input id="cImg" class="v8-input v8-mono" placeholder="nginx:alpine"></div>
         <div class="v8-field" style="margin-bottom:0;"><label class="v8-label">Build / Start Command (optional)</label><input id="cCmd" class="v8-input v8-mono" placeholder="npm install && npm run build"></div>
       </div>
-      <button type="button" onclick="addC()" class="v8-btn v8-btn-primary">${icon("plus", 14)}Register & Save Service</button>
+      <div class="flex gap-2">
+        <button type="button" id="cSubmitBtn" onclick="saveC()" class="v8-btn v8-btn-primary">${icon("plus", 14)}Register & Save Service</button>
+        <button type="button" id="cCancelBtn" onclick="cancelEditC()" class="v8-btn" style="display:none;">Cancel Edit</button>
+      </div>
     </div>
   </section>`;
   const scripts = `<script>
+    const CONTAINERS_DATA = ${JSON.stringify(items)};
     function toggleCSrc(){const t=document.getElementById('cType').value;document.getElementById('cGitWrap').style.display=t==='git'?'':'none';document.getElementById('cImgWrap').style.display=t==='image'?'':'none';}
-    async function addC(){const sourceType=document.getElementById('cType').value,name=document.getElementById('cName').value.trim(),port=Number(document.getElementById('cPort').value||3000),gitUrl=document.getElementById('cGit').value.trim(),branch=document.getElementById('cBranch').value.trim()||'main',image=document.getElementById('cImg').value.trim(),buildCommand=document.getElementById('cCmd').value.trim();if(!name)return alert('Service name required');if(sourceType==='git'&&!gitUrl)return alert('Git URL required');if(sourceType==='image'&&!image)return alert('Docker image required');const r=await fetch('/admin/api/containers',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name,sourceType,gitUrl,branch,image,buildCommand,port})});const d=await r.json();if(d.success)location.reload();else alert(d.error);}
-    async function deployC(id){const r=await fetch('/admin/api/containers/'+id+'/deploy',{method:'POST'});const d=await r.json();if(d.success){alert('Deploy finished: '+(d.data?.container?.status||'ok'));location.reload();}else alert('Deploy error: '+d.error);}
-    async function editC(id,curImg,curPort){const image=prompt('Image / Source:',curImg);if(!image)return;const port=Number(prompt('Port:',curPort)||curPort);const r=await fetch('/admin/api/containers/'+id,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({image,port})});const d=await r.json();if(d.success)location.reload();else alert(d.error);}
+    function editC(id){
+      const c=CONTAINERS_DATA.find(x=>x.id===id);
+      if(!c)return;
+      document.getElementById('cEditId').value=c.id;
+      document.getElementById('cType').value=c.sourceType||'image';
+      toggleCSrc();
+      document.getElementById('cName').value=c.name||'';
+      document.getElementById('cPort').value=c.port||3000;
+      document.getElementById('cBranch').value=c.branch||'main';
+      document.getElementById('cGit').value=c.gitUrl||'';
+      document.getElementById('cImg').value=c.image||'';
+      document.getElementById('cCmd').value=c.buildCommand||'';
+      document.getElementById('cFormTitle').textContent='Edit Container Service: '+c.name;
+      document.getElementById('cSubmitBtn').textContent='Update Service';
+      document.getElementById('cCancelBtn').style.display='';
+      document.getElementById('containerFormCard').scrollIntoView({behavior:'smooth'});
+    }
+    function cancelEditC(){
+      document.getElementById('cEditId').value='';
+      document.getElementById('cName').value='';
+      document.getElementById('cGit').value='';
+      document.getElementById('cImg').value='';
+      document.getElementById('cCmd').value='';
+      document.getElementById('cFormTitle').textContent='Deploy Container (Git Repository or Docker Image)';
+      document.getElementById('cSubmitBtn').textContent='Register & Save Service';
+      document.getElementById('cCancelBtn').style.display='none';
+    }
+    async function saveC(){
+      const editId=document.getElementById('cEditId').value.trim();
+      const sourceType=document.getElementById('cType').value,name=document.getElementById('cName').value.trim(),port=Number(document.getElementById('cPort').value||3000),gitUrl=document.getElementById('cGit').value.trim(),branch=document.getElementById('cBranch').value.trim()||'main',image=document.getElementById('cImg').value.trim(),buildCommand=document.getElementById('cCmd').value.trim();
+      if(!name)return alert('Service name required');
+      if(sourceType==='git'&&!gitUrl)return alert('Git URL required');
+      if(sourceType==='image'&&!image)return alert('Docker image required');
+      const url=editId?('/admin/api/containers/'+editId):'/admin/api/containers';
+      const method=editId?'PUT':'POST';
+      const r=await fetch(url,{method,headers:{'Content-Type':'application/json'},body:JSON.stringify({name,sourceType,gitUrl,branch,image,buildCommand,port})});
+      const d=await r.json();
+      if(d.success)location.reload();else alert(d.error);
+    }
+    async function deployC(id){
+      showToast('Deploying container...', 'info');
+      const r=await fetch('/admin/api/containers/'+id+'/deploy',{method:'POST'});
+      const d=await r.json();
+      if(d.success){showToast('Deploy succeeded!', 'success');location.reload();}else alert('Deploy error: '+d.error);
+    }
     async function delC(id){if(!confirm('Delete container service?'))return;const r=await fetch('/admin/api/containers/'+id,{method:'DELETE'});const d=await r.json();if(d.success)location.reload();else alert(d.error);}
   </script>`;
   return renderSimpleTablePage({
@@ -418,7 +465,7 @@ export function renderContainersPage(items: ContainerWorkload[], hostname?: stri
     extraTopHtml: formHtml,
     scripts,
     columns: ["Service", "Source", "Port", "Status", "Last Deploy", "Actions"],
-    rowsHtml: items.map((c) => `<tr><td><strong>${escapeHtml(c.name)}</strong></td><td class="v8-mono text-xs">${c.sourceType === "git" ? `${escapeHtml(c.gitUrl || "-")} (${escapeHtml(c.branch || "main")})` : escapeHtml(c.image)}</td><td class="v8-mono">${c.port}</td><td><span class="v8-badge ${c.status === "running" ? "v8-badge-success" : c.status === "failed" ? "v8-badge-error" : "v8-badge-neutral"}">${escapeHtml(c.status)}</span></td><td class="text-xs text-muted">${escapeHtml(c.lastDeployAt ? c.lastDeployAt.slice(0, 16).replace("T", " ") : "Never")}</td><td class="flex gap-2"><button type="button" onclick="deployC('${escapeHtml(c.id)}')" class="v8-btn v8-btn-primary v8-btn-sm">Deploy</button><button type="button" onclick="editC('${escapeHtml(c.id)}','${escapeHtml(c.image)}',${c.port})" class="v8-btn v8-btn-sm">Edit</button><button type="button" onclick="delC('${escapeHtml(c.id)}')" class="v8-btn v8-btn-danger v8-btn-sm">Delete</button></td></tr>`).join(""),
+    rowsHtml: items.map((c) => `<tr><td><strong>${escapeHtml(c.name)}</strong></td><td class="v8-mono text-xs">${c.sourceType === "git" ? `${escapeHtml(c.gitUrl || "-")} (${escapeHtml(c.branch || "main")})` : escapeHtml(c.image)}</td><td class="v8-mono">${c.port}</td><td><span class="v8-badge ${c.status === "running" ? "v8-badge-success" : c.status === "failed" ? "v8-badge-error" : "v8-badge-neutral"}">${escapeHtml(c.status)}</span></td><td class="text-xs text-muted">${escapeHtml(c.lastDeployAt ? c.lastDeployAt.slice(0, 16).replace("T", " ") : "Never")}</td><td class="flex gap-2"><button type="button" onclick="deployC('${escapeHtml(c.id)}')" class="v8-btn v8-btn-primary v8-btn-sm">Deploy</button><button type="button" onclick="editC('${escapeHtml(c.id)}')" class="v8-btn v8-btn-sm">Edit</button><button type="button" onclick="delC('${escapeHtml(c.id)}')" class="v8-btn v8-btn-danger v8-btn-sm">Delete</button></td></tr>`).join(""),
     emptyTitle: "No container services yet — deploy from Git or Docker image above",
     hostname,
   });
