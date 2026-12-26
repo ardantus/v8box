@@ -22,6 +22,32 @@ import {
 } from "./deps.ts";
   import type { Context, Next } from "./deps.ts";
 import type { ServiceContext, ApiResponse, ExecutionLog, PageProject, S3Object, S3Bucket } from "./types.ts";
+import {
+    renderLoginPage,
+    renderDashboardOverviewPage,
+    renderWorkersListPage,
+    renderWorkerEditorPage,
+    renderPagesManagerPage,
+    renderDatabaseExplorerPage,
+    renderS3BrowserPage,
+} from "./ui/pages.ts";
+import type { WorkerListItem } from "./ui/pages.ts";
+import {
+    renderServiceCatalogPage,
+    renderCloudflareIntegrationPage,
+} from "./ui/catalog.ts";
+import {
+    hashPassword,
+    verifyPassword,
+    SessionStore,
+    LoginRateLimiter,
+    ApiTokenStore,
+    AuditLogger,
+    validateZipEntries,
+    verifyGitWebhookSignature,
+} from "./core/security.ts";
+import { ProjectStore } from "./core/projects.ts";
+import type { ResourceKind } from "./core/projects.ts";
 
 // ============================================================================
 // CONFIGURATION
@@ -417,36 +443,79 @@ async function subdomainRouter(c: Context, next: Next) {
     await next();
 }
 
-// Admin authentication middleware
-async function adminAuth(c: Context, next: Next) {
-    const sessionToken = getCookie(c, "admin_session");
+// Security & Project Stores (M01 & M02)
+const adminPasswordHash = config.adminPassword.startsWith("scrypt$")
+    ? config.adminPassword
+    : hashPassword(config.adminPassword);
+const sessionStore = new SessionStore({ filePath: "./storage/sessions.json" });
+const loginRateLimiter = new LoginRateLimiter(5, 15 * 60 * 1000);
+const apiTokenStore = new ApiTokenStore("./storage/api-tokens.json");
+const auditLogger = new AuditLogger("./logs/audit.jsonl");
+const projectStore = new ProjectStore("./storage/projects.json");
 
-    // Check if authenticated
-    if (sessionToken === "authenticated") {
+// Admin authentication middleware (M01: real sessions, rate limiting, bearer tokens)
+async function adminAuth(c: Context, next: Next) {
+    const clientIp = c.req.header("x-forwarded-for")?.split(",")[0]?.trim() || "local";
+    const sessionToken = getCookie(c, "admin_session");
+    const authHeader = c.req.header("authorization") || "";
+
+    // 1. Check valid server-side session
+    const session = sessionStore.validate(sessionToken);
+    if (session) {
+        c.set("actor", session.subject);
         await next();
         return;
     }
 
-    // Check if login attempt
+    // 2. Check scoped Bearer API token
+    if (authHeader.startsWith("Bearer ")) {
+        const rawToken = authHeader.slice(7).trim();
+        const verified = apiTokenStore.verify(rawToken);
+        if (verified) {
+            c.set("actor", `token:${verified.name}`);
+            await next();
+            return;
+        }
+        auditLogger.record({ actor: "anonymous", action: "auth.token", resource: c.req.path, status: "denied", ip: clientIp });
+        return c.json<ApiResponse>({ success: false, error: "Invalid or expired API token" }, 401);
+    }
+
+    // 3. Handle login attempt with rate limiting & scrypt verification
     if (c.req.method === "POST" && c.req.path === "/admin/login") {
+        const rate = loginRateLimiter.check(clientIp);
+        if (!rate.allowed) {
+            auditLogger.record({ actor: "anonymous", action: "auth.login", resource: "/admin/login", status: "denied", ip: clientIp, detail: "Rate limit exceeded" });
+            return c.html(getLoginPage(`Too many login attempts. Retry in ${rate.retryAfterSec}s.`), 429);
+        }
+
         const body = await c.req.parseBody();
-        if (body.password === config.adminPassword) {
-            setCookie(c, "admin_session", "authenticated", {
+        const password = String(body.password || "");
+        if (verifyPassword(password, adminPasswordHash)) {
+            loginRateLimiter.reset(clientIp);
+            const created = sessionStore.create("admin");
+            const isHttps = (c.req.header("x-forwarded-proto") || "").includes("https");
+            setCookie(c, "admin_session", created.id, {
                 httpOnly: true,
-                maxAge: 86400, // 24 hours
+                sameSite: "Lax",
+                secure: isHttps,
+                maxAge: 86400,
                 path: "/",
             });
+            auditLogger.record({ actor: "admin", action: "auth.login", resource: "/admin/login", status: "success", ip: clientIp });
             return c.redirect("/admin");
         }
+
+        loginRateLimiter.recordFailure(clientIp);
+        auditLogger.record({ actor: "anonymous", action: "auth.login", resource: "/admin/login", status: "denied", ip: clientIp });
         return c.html(getLoginPage("Invalid password"), 401);
     }
 
-    // Show login page
-    if (!sessionToken) {
-        return c.html(getLoginPage());
+    // 4. Reject unauthenticated requests
+    const accept = c.req.header("accept") || "";
+    if (c.req.path.startsWith("/admin/api/") || accept.includes("application/json")) {
+        return c.json<ApiResponse>({ success: false, error: "Unauthorized" }, 401);
     }
-
-    await next();
+    return c.html(getLoginPage(), 401);
 }
 
 // ============================================================================
@@ -466,18 +535,113 @@ app.get("/admin/login", (c) => c.html(getLoginPage()));
 app.post("/admin/login", adminAuth, (c) => c.redirect("/admin"));
 
 app.get("/admin/logout", (c) => {
+    const sessionToken = getCookie(c, "admin_session");
+    sessionStore.revoke(sessionToken);
     deleteCookie(c, "admin_session");
+    auditLogger.record({ actor: "admin", action: "auth.logout", resource: "/admin/logout", status: "success" });
     return c.redirect("/admin/login");
 });
 
-// Admin Dashboard Home - Worker List
+// ============================================================================
+// M01 & M02 API ROUTES (API Tokens, Audit Logs, Projects)
+// ============================================================================
+
+app.get("/admin/api/tokens", adminAuth, (c) => {
+    return c.json<ApiResponse>({ success: true, data: { tokens: apiTokenStore.list() } });
+});
+
+app.post("/admin/api/tokens", adminAuth, async (c) => {
+    const payload = await parseRequestPayload(c);
+    const name = String(payload.name || "").trim();
+    const scopes = Array.isArray(payload.scopes) ? payload.scopes.map(String) : ["admin:*"];
+    const projectId = payload.projectId ? String(payload.projectId) : undefined;
+    const ttlDays = payload.ttlDays ? Number(payload.ttlDays) : undefined;
+    if (!name) return c.json<ApiResponse>({ success: false, error: "Token name is required" }, 400);
+    const { record, plaintextToken } = apiTokenStore.create({ name, scopes, projectId, ttlDays });
+    auditLogger.record({ actor: String(c.get("actor") || "admin"), action: "token.create", resource: record.id, status: "success" });
+    return c.json<ApiResponse>({ success: true, data: { id: record.id, prefix: record.prefix, token: plaintextToken, scopes: record.scopes } });
+});
+
+app.delete("/admin/api/tokens/:id", adminAuth, (c) => {
+    const id = c.req.param("id");
+    const ok = apiTokenStore.revoke(id);
+    if (!ok) return c.json<ApiResponse>({ success: false, error: "Token not found" }, 404);
+    auditLogger.record({ actor: String(c.get("actor") || "admin"), action: "token.revoke", resource: id, status: "success" });
+    return c.json<ApiResponse>({ success: true });
+});
+
+app.get("/admin/api/audit", adminAuth, (c) => {
+    const limit = Math.min(Math.max(Number(c.req.query("limit") || "50"), 1), 500);
+    return c.json<ApiResponse>({ success: true, data: { events: auditLogger.recent(limit) } });
+});
+
+app.get("/admin/api/projects", adminAuth, (c) => {
+    return c.json<ApiResponse>({ success: true, data: { projects: projectStore.list() } });
+});
+
+app.post("/admin/api/projects", adminAuth, async (c) => {
+    try {
+        const payload = await parseRequestPayload(c);
+        const project = projectStore.create({
+            name: String(payload.name || ""),
+            slug: payload.slug ? String(payload.slug) : undefined,
+            description: payload.description ? String(payload.description) : undefined,
+        });
+        auditLogger.record({ actor: String(c.get("actor") || "admin"), action: "project.create", resource: project.slug, status: "success" });
+        return c.json<ApiResponse>({ success: true, data: { project } }, 201);
+    } catch (error) {
+        return c.json<ApiResponse>({ success: false, error: String(error) }, 400);
+    }
+});
+
+app.get("/admin/api/projects/:id", adminAuth, (c) => {
+    const project = projectStore.get(c.req.param("id"));
+    if (!project) return c.json<ApiResponse>({ success: false, error: "Project not found" }, 404);
+    return c.json<ApiResponse>({ success: true, data: { project } });
+});
+
+app.put("/admin/api/projects/:id", adminAuth, async (c) => {
+    try {
+        const payload = await parseRequestPayload(c);
+        const project = projectStore.update(c.req.param("id"), payload as Record<string, unknown>);
+        auditLogger.record({ actor: String(c.get("actor") || "admin"), action: "project.update", resource: project.slug, status: "success" });
+        return c.json<ApiResponse>({ success: true, data: { project } });
+    } catch (error) {
+        return c.json<ApiResponse>({ success: false, error: String(error) }, 400);
+    }
+});
+
+app.delete("/admin/api/projects/:id", adminAuth, (c) => {
+    const id = c.req.param("id");
+    const ok = projectStore.delete(id);
+    if (!ok) return c.json<ApiResponse>({ success: false, error: "Project not found" }, 404);
+    auditLogger.record({ actor: String(c.get("actor") || "admin"), action: "project.delete", resource: id, status: "success" });
+    return c.json<ApiResponse>({ success: true });
+});
+
+app.post("/admin/api/projects/:id/resources", adminAuth, async (c) => {
+    try {
+        const payload = await parseRequestPayload(c);
+        const kind = String(payload.kind || "") as ResourceKind;
+        const name = String(payload.name || "").trim();
+        const project = projectStore.assignResource(c.req.param("id"), kind, name);
+        auditLogger.record({ actor: String(c.get("actor") || "admin"), action: "project.assign_resource", resource: `${project.slug}:${kind}:${name}`, status: "success" });
+        return c.json<ApiResponse>({ success: true, data: { project } });
+    } catch (error) {
+        return c.json<ApiResponse>({ success: false, error: String(error) }, 400);
+    }
+});
+
+// Admin Dashboard Home - Infrastructure Overview
 app.get("/admin", adminAuth, async (c) => {
     const subdomain = c.get("subdomain");
-  if (!isLocalhostMode && subdomain !== "admin") {
+    const hostname = c.get("hostname") || "";
+    if (!isLocalhostMode && subdomain !== "admin") {
         return c.text("Access admin via admin.domain.tld", 400);
     }
 
-    const workers: { name: string; size: number }[] = [];
+    const workers: WorkerListItem[] = [];
+    const recentLogs: { worker: string; line: string }[] = [];
     try {
         await ensureDir("./functions");
         for await (const entry of Deno.readDir("./functions")) {
@@ -486,14 +650,95 @@ app.get("/admin", adminAuth, async (c) => {
                 workers.push({
                     name: entry.name,
                     size: stat.size,
+                    modified: stat.mtime ? stat.mtime.toISOString().slice(0, 16).replace("T", " ") : undefined,
                 });
+                const funcName = entry.name.replace(/\.ts$/, "");
+                const lines = await readLastLogs(funcName, 3);
+                for (const line of lines) {
+                    recentLogs.push({ worker: funcName, line });
+                }
             }
         }
     } catch {
         // Directory doesn't exist or empty
     }
 
-    return c.html(getDashboardPage(workers));
+    let pagesCount = 0;
+    try {
+        await ensureDir("./storage/pages");
+        for await (const entry of Deno.readDir("./storage/pages")) {
+            if (entry.isDirectory) pagesCount++;
+        }
+    } catch {
+        // Directory doesn't exist
+    }
+
+    let databasesCount: number | null = null;
+    try {
+        const dbs = await listDatabaseNames();
+        databasesCount = dbs.length;
+    } catch {
+        databasesCount = null;
+    }
+
+    let bucketsCount: number | null = null;
+    try {
+        const buckets = await listAllBuckets();
+        bucketsCount = buckets.length;
+    } catch {
+        bucketsCount = null;
+    }
+
+    const dashboardServices = [
+        { name: "Worker Runtime", engine: "Deno V8", endpoint: getWorkerBaseUrl(), status: "Connected" as const },
+        { name: "SQL Database", engine: "LibSQL", endpoint: config.libsqlUrl, status: databasesCount !== null ? "Connected" as const : "Not Connected" as const },
+        { name: "Object Storage", engine: "SeaweedFS S3", endpoint: config.s3Endpoint, status: bucketsCount !== null ? "Connected" as const : "Not Connected" as const },
+        { name: "Cache", engine: "Valkey", endpoint: config.valkeyUrl, status: "Configured" as const },
+        { name: "Gateway", engine: isLocalhostMode ? "Direct Localhost" : "Caddy Reverse Proxy", endpoint: isLocalhostMode ? `http://localhost:${config.port}` : `https://${config.domain}`, status: "Configured" as const },
+    ];
+
+    return c.html(renderDashboardOverviewPage({
+        workers,
+        pagesCount,
+        databasesCount,
+        bucketsCount,
+        recentLogs: recentLogs.slice(-12),
+        services: dashboardServices,
+        workerBaseUrl: getWorkerBaseUrl(),
+        hostname,
+    }));
+});
+
+// Workers List Page
+app.get("/admin/workers", adminAuth, async (c) => {
+    const hostname = c.get("hostname") || "";
+    const workers: WorkerListItem[] = [];
+    try {
+        await ensureDir("./functions");
+        for await (const entry of Deno.readDir("./functions")) {
+            if (entry.isFile && entry.name.endsWith(".ts")) {
+                const stat = await Deno.stat(`./functions/${entry.name}`);
+                workers.push({
+                    name: entry.name,
+                    size: stat.size,
+                    modified: stat.mtime ? stat.mtime.toISOString().slice(0, 16).replace("T", " ") : undefined,
+                });
+            }
+        }
+    } catch {
+        // Directory doesn't exist or empty
+    }
+    return c.html(renderWorkersListPage(workers, getWorkerBaseUrl(), hostname));
+});
+
+// Service Catalog (Read-only)
+app.get("/admin/catalog", adminAuth, (c) => {
+    return c.html(renderServiceCatalogPage(c.get("hostname") || ""));
+});
+
+// Cloudflare Integration Preview (Read-only, Planned)
+app.get("/admin/cloudflare", adminAuth, (c) => {
+    return c.html(renderCloudflareIntegrationPage(c.get("hostname") || ""));
 });
 
 // Worker Detail - Code Editor + Logs
@@ -592,6 +837,17 @@ app.post("/admin/pages/upload", adminAuth, async (c) => {
         const arrayBuffer = await file.arrayBuffer();
         const zip = new JSZip();
         await zip.loadAsync(arrayBuffer);
+
+        // M01: Validate ZIP entries against path traversal, file count, and size limits
+        const entryMetas = Object.entries(zip.files).map(([filename, zipEntry]) => ({
+            name: filename,
+            dir: zipEntry.dir,
+            size: (zipEntry as unknown as { _data?: { uncompressedSize?: number } })._data?.uncompressedSize || 0,
+        }));
+        const zipCheck = validateZipEntries(entryMetas);
+        if (!zipCheck.ok) {
+            return c.json<ApiResponse>({ success: false, error: zipCheck.error }, 400);
+        }
 
         // Extract to project folder
         const projectPath = `./storage/pages/${projectName}`;
@@ -1557,7 +1813,16 @@ app.post("/admin/s3/object", adminAuth, async (c) => {
 
 app.post("/webhook/git", async (c) => {
     try {
-        const payload = await c.req.json();
+        const rawBody = await c.req.text();
+        const webhookSecret = Deno.env.get("GIT_WEBHOOK_SECRET") || "";
+        if (webhookSecret) {
+            const sig = c.req.header("x-hub-signature-256");
+            if (!verifyGitWebhookSignature(rawBody, sig, webhookSecret)) {
+                auditLogger.record({ actor: "webhook", action: "git.pull", resource: "/webhook/git", status: "denied", detail: "Invalid HMAC signature" });
+                return c.json<ApiResponse>({ success: false, error: "Invalid webhook signature" }, 401);
+            }
+        }
+        const payload = JSON.parse(rawBody || "{}");
         const repoUrl = payload.repository?.clone_url || payload.repository?.url;
 
         if (!repoUrl) {
@@ -1741,1147 +2006,27 @@ app.get("/*", async (c) => {
 });
 
 // ============================================================================
-// HTML TEMPLATES
+// HTML TEMPLATES (Delegated to ./ui/pages.ts)
 // ============================================================================
 
 function getLoginPage(error?: string): string {
-    return `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>V8Box - Admin Login</title>
-  <script src="https://cdn.tailwindcss.com"></script>
-</head>
-<body class="bg-gradient-to-br from-slate-900 via-purple-900 to-slate-900 min-h-screen flex items-center justify-center">
-  <div class="bg-white/10 backdrop-blur-lg rounded-2xl shadow-2xl p-8 w-96">
-    <h1 class="text-3xl font-bold text-white mb-6 text-center">V8Box Admin</h1>
-    ${error ? `<div class="bg-red-500/20 border border-red-500 text-red-200 px-4 py-3 rounded mb-4">${error}</div>` : ""}
-    <form method="POST" action="/admin/login">
-      <input type="password" name="password" placeholder="Admin Password" 
-        class="w-full px-4 py-3 bg-white/20 text-white placeholder-white/60 rounded-lg mb-4 focus:outline-none focus:ring-2 focus:ring-purple-500">
-      <button type="submit" class="w-full bg-purple-600 hover:bg-purple-700 text-white font-semibold py-3 rounded-lg transition">
-        Login
-      </button>
-    </form>
-  </div>
-</body>
-</html>`;
-}
-
-function getDashboardPage(workers: { name: string; size: number }[]): string {
-    return `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>V8Box - Dashboard</title>
-  <script src="https://cdn.tailwindcss.com"></script>
-</head>
-<body class="bg-gray-900 text-white">
-  <nav class="bg-gray-800 border-b border-gray-700 px-6 py-4">
-    <div class="flex justify-between items-center">
-      <h1 class="text-2xl font-bold text-purple-400">V8Box Dashboard</h1>
-      <div class="space-x-4">
-        <a href="/admin" class="text-purple-400 hover:text-purple-300">Workers</a>
-        <a href="/admin/pages" class="text-gray-400 hover:text-white">Pages</a>
-        <a href="/admin/database" class="text-gray-400 hover:text-white">Database</a>
-        <a href="/admin/s3" class="text-gray-400 hover:text-white">S3 Browser</a>
-        <a href="/admin/logout" class="text-red-400 hover:text-red-300">Logout</a>
-      </div>
-    </div>
-  </nav>
-  
-  <div class="container mx-auto px-6 py-8">
-    <div class="flex justify-between items-center mb-6">
-      <h2 class="text-3xl font-bold">Workers</h2>
-      <a href="/admin/worker/new.ts" class="bg-purple-600 hover:bg-purple-700 px-6 py-2 rounded-lg font-semibold">+ New Worker</a>
-    </div>
-    
-    <div class="bg-gray-800 rounded-lg overflow-hidden">
-      <table class="w-full">
-        <thead class="bg-gray-700">
-          <tr>
-            <th class="px-6 py-3 text-left">Name</th>
-            <th class="px-6 py-3 text-left">Size</th>
-            <th class="px-6 py-3 text-right">Actions</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${workers.length === 0 ?
-            '<tr><td colspan="3" class="px-6 py-8 text-center text-gray-400">No workers found. Create your first worker!</td></tr>' :
-            workers.map(w => `
-              <tr class="border-t border-gray-700 hover:bg-gray-700/50">
-                <td class="px-6 py-4 font-mono">${w.name}</td>
-                <td class="px-6 py-4">${(w.size / 1024).toFixed(2)} KB</td>
-                <td class="px-6 py-4 text-right space-x-2">
-                  <a href="/admin/worker/${w.name}" class="text-blue-400 hover:text-blue-300">Edit</a>
-                  <button onclick="deleteWorker('${w.name}')" class="text-red-400 hover:text-red-300">Delete</button>
-                </td>
-              </tr>
-            `).join("")}
-        </tbody>
-      </table>
-    </div>
-  </div>
-  
-  <script>
-    async function deleteWorker(name) {
-      if (!confirm('Delete worker: ' + name + '?')) return;
-      try {
-        const res = await fetch('/admin/worker/' + name, { method: 'DELETE' });
-        const data = await res.json();
-        if (data.success) {
-          location.reload();
-        } else {
-          alert('Error: ' + data.error);
-        }
-      } catch (err) {
-        alert('Error: ' + err.message);
-      }
-    }
-  </script>
-</body>
-</html>`;
+    return renderLoginPage(error, config.domain === "localhost" ? `localhost:${config.port}` : config.domain);
 }
 
 function getWorkerEditorPage(name: string, code: string, logs: string[]): string {
-    return `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>V8Box - Edit ${name}</title>
-  <script src="https://cdn.tailwindcss.com"></script>
-</head>
-<body class="bg-gray-900 text-white">
-  <nav class="bg-gray-800 border-b border-gray-700 px-6 py-4">
-    <div class="flex justify-between items-center">
-      <h1 class="text-2xl font-bold text-purple-400">Edit Worker: ${name}</h1>
-      <div class="space-x-4">
-        <a href="/admin" class="text-gray-400 hover:text-white">← Back</a>
-        <a href="/admin/logout" class="text-red-400 hover:text-red-300">Logout</a>
-      </div>
-    </div>
-  </nav>
-  
-  <div class="container mx-auto px-6 py-8">
-    <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
-      <!-- Code Editor -->
-      <div class="lg:col-span-2">
-        <div class="bg-gray-800 rounded-lg p-6">
-          <h3 class="text-xl font-bold mb-4">Code Editor</h3>
-          <textarea id="code" rows="25" class="w-full bg-gray-900 text-green-400 font-mono text-sm p-4 rounded border border-gray-700 focus:outline-none focus:ring-2 focus:ring-purple-500">${code.replace(/</g, "&lt;").replace(/>/g, "&gt;")}</textarea>
-          <div class="mt-4 flex gap-4">
-            <button onclick="saveCode()" class="bg-purple-600 hover:bg-purple-700 px-6 py-2 rounded-lg font-semibold">Save</button>
-            <button onclick="testWorker()" class="bg-blue-600 hover:bg-blue-700 px-6 py-2 rounded-lg font-semibold">Test Run</button>
-          </div>
-          <div id="message" class="mt-4"></div>
-        </div>
-      </div>
-      
-      <!-- Logs -->
-      <div class="lg:col-span-1">
-        <div class="bg-gray-800 rounded-lg p-6">
-          <h3 class="text-xl font-bold mb-4">Execution Logs (Last 50)</h3>
-          <div class="bg-gray-900 text-xs font-mono p-4 rounded border border-gray-700 h-96 overflow-y-auto">
-            ${logs.length === 0 ?
-            '<div class="text-gray-500">No logs yet</div>' :
-            logs.map(log => `<div class="mb-1">${log.replace(/</g, "&lt;").replace(/>/g, "&gt;")}</div>`).join("")}
-          </div>
-        </div>
-      </div>
-    </div>
-  </div>
-  
-  <script>
-    async function saveCode() {
-      const code = document.getElementById('code').value;
-      const msg = document.getElementById('message');
-      try {
-        const res = await fetch('/admin/worker/${name}', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-          body: 'code=' + encodeURIComponent(code)
-        });
-        const data = await res.json();
-        if (data.success) {
-          msg.innerHTML = '<div class="bg-green-600 text-white px-4 py-2 rounded">Saved successfully!</div>';
-          setTimeout(() => msg.innerHTML = '', 3000);
-        } else {
-          msg.innerHTML = '<div class="bg-red-600 text-white px-4 py-2 rounded">Error: ' + data.error + '</div>';
-        }
-      } catch (err) {
-        msg.innerHTML = '<div class="bg-red-600 text-white px-4 py-2 rounded">Error: ' + err.message + '</div>';
-      }
-    }
-    
-    async function testWorker() {
-      const funcName = '${name}'.replace('.ts', '');
-      const workerUrl = ${isLocalhostMode ? "window.location.origin + '/run/' + funcName" : "'http://api." + config.domain + ":" + config.port + "/run/' + funcName"};
-      window.open(workerUrl, '_blank');
-    }
-  </script>
-</body>
-</html>`;
+    return renderWorkerEditorPage(name, code, logs, isLocalhostMode, config.domain, config.port);
 }
 
 function getPagesManagerPage(projects: PageProject[]): string {
-    return `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>V8Box - Pages Manager</title>
-  <script src="https://cdn.tailwindcss.com"></script>
-</head>
-<body class="bg-gray-900 text-white">
-  <nav class="bg-gray-800 border-b border-gray-700 px-6 py-4">
-    <div class="flex justify-between items-center">
-      <h1 class="text-2xl font-bold text-purple-400">Pages Manager</h1>
-      <div class="space-x-4">
-        <a href="/admin" class="text-gray-400 hover:text-white">Workers</a>
-        <a href="/admin/pages" class="text-purple-400 hover:text-purple-300">Pages</a>
-        <a href="/admin/database" class="text-gray-400 hover:text-white">Database</a>
-        <a href="/admin/s3" class="text-gray-400 hover:text-white">S3 Browser</a>
-        <a href="/admin/logout" class="text-red-400 hover:text-red-300">Logout</a>
-      </div>
-    </div>
-  </nav>
-  
-  <div class="container mx-auto px-6 py-8">
-    <!-- Upload Form -->
-    <div class="bg-gray-800 rounded-lg p-6 mb-6">
-      <h2 class="text-2xl font-bold mb-4">Upload New Project</h2>
-      <form onsubmit="uploadProject(event)" class="space-y-4">
-        <div>
-          <label class="block mb-2">Project Name (subdomain)</label>
-          <input type="text" id="projectName" placeholder="mysite" pattern="[a-zA-Z0-9_-]+" 
-            class="w-full px-4 py-2 bg-gray-900 rounded border border-gray-700 focus:outline-none focus:ring-2 focus:ring-purple-500">
-        </div>
-        <div>
-          <label class="block mb-2">ZIP File</label>
-          <input type="file" id="zipFile" accept=".zip" required
-            class="w-full px-4 py-2 bg-gray-900 rounded border border-gray-700">
-        </div>
-        <button type="submit" class="bg-purple-600 hover:bg-purple-700 px-6 py-2 rounded-lg font-semibold">Upload & Extract</button>
-      </form>
-      <div id="uploadMessage" class="mt-4"></div>
-    </div>
-    
-    <!-- Projects List -->
-    <div class="bg-gray-800 rounded-lg overflow-hidden">
-      <table class="w-full">
-        <thead class="bg-gray-700">
-          <tr>
-            <th class="px-6 py-3 text-left">Project Name</th>
-            <th class="px-6 py-3 text-left">Files</th>
-            <th class="px-6 py-3 text-left">URL</th>
-            <th class="px-6 py-3 text-right">Actions</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${projects.length === 0 ?
-            '<tr><td colspan="4" class="px-6 py-8 text-center text-gray-400">No projects found. Upload your first project!</td></tr>' :
-            projects.map(p => `
-              <tr class="border-t border-gray-700 hover:bg-gray-700/50">
-                <td class="px-6 py-4 font-mono">${p.name}</td>
-                <td class="px-6 py-4">${p.files} files</td>
-                <td class="px-6 py-4"><a href="${getProjectBaseUrl(p.name)}" target="_blank" class="text-blue-400 hover:text-blue-300">${getProjectBaseUrl(p.name)}</a></td>
-                <td class="px-6 py-4 text-right">
-                  <button onclick="deleteProject('${p.name}')" class="text-red-400 hover:text-red-300">Delete</button>
-                </td>
-              </tr>
-            `).join("")}
-        </tbody>
-      </table>
-    </div>
-  </div>
-  
-  <script>
-    async function uploadProject(e) {
-      e.preventDefault();
-      const msg = document.getElementById('uploadMessage');
-      const projectName = document.getElementById('projectName').value;
-      const zipFile = document.getElementById('zipFile').files[0];
-      
-      if (!zipFile) {
-        msg.innerHTML = '<div class="bg-red-600 text-white px-4 py-2 rounded">Please select a ZIP file</div>';
-        return;
-      }
-      
-      const formData = new FormData();
-      formData.append('file', zipFile);
-      if (projectName) formData.append('project_name', projectName);
-      
-      msg.innerHTML = '<div class="bg-blue-600 text-white px-4 py-2 rounded">Uploading and extracting...</div>';
-      
-      try {
-        const res = await fetch('/admin/pages/upload', {
-          method: 'POST',
-          body: formData
-        });
-        const data = await res.json();
-        if (data.success) {
-          msg.innerHTML = '<div class="bg-green-600 text-white px-4 py-2 rounded">Project uploaded successfully!</div>';
-          setTimeout(() => location.reload(), 1500);
-        } else {
-          msg.innerHTML = '<div class="bg-red-600 text-white px-4 py-2 rounded">Error: ' + data.error + '</div>';
-        }
-      } catch (err) {
-        msg.innerHTML = '<div class="bg-red-600 text-white px-4 py-2 rounded">Error: ' + err.message + '</div>';
-      }
-    }
-    
-    async function deleteProject(name) {
-      if (!confirm('Delete project: ' + name + '? This will remove all files.')) return;
-      try {
-        const res = await fetch('/admin/pages/' + name, { method: 'DELETE' });
-        const data = await res.json();
-        if (data.success) {
-          location.reload();
-        } else {
-          alert('Error: ' + data.error);
-        }
-      } catch (err) {
-        alert('Error: ' + err.message);
-      }
-    }
-  </script>
-</body>
-</html>`;
+    return renderPagesManagerPage(projects, getProjectBaseUrl);
 }
 
 function getDatabaseExplorerPage(): string {
-  return `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>V8Box - Database Explorer</title>
-  <script src="https://cdn.tailwindcss.com"></script>
-</head>
-<body class="bg-gray-900 text-white">
-  <nav class="bg-gray-800 border-b border-gray-700 px-6 py-4">
-    <div class="flex justify-between items-center">
-      <h1 class="text-2xl font-bold text-purple-400">Database Explorer</h1>
-      <div class="space-x-4">
-        <a href="/admin" class="text-gray-400 hover:text-white">Workers</a>
-        <a href="/admin/pages" class="text-gray-400 hover:text-white">Pages</a>
-        <a href="/admin/database" class="text-purple-400 hover:text-purple-300">Database</a>
-        <a href="/admin/s3" class="text-gray-400 hover:text-white">S3 Browser</a>
-        <a href="/admin/logout" class="text-red-400 hover:text-red-300">Logout</a>
-      </div>
-    </div>
-  </nav>
-  
-  <div class="container mx-auto px-6 py-8">
-    <div id="dbMessage" class="mb-6"></div>
-
-    <div class="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
-      <div class="bg-gray-800 rounded-lg p-6">
-        <h2 class="text-xl font-bold mb-4">Database Management</h2>
-        <div class="mb-4">
-          <label class="block mb-2 text-sm text-gray-300">Active Database</label>
-          <div class="flex gap-2">
-            <select id="databaseSelect" class="flex-1 bg-gray-900 border border-gray-700 rounded px-3 py-2"></select>
-            <button onclick="loadDatabases()" class="bg-gray-700 hover:bg-gray-600 px-4 py-2 rounded">Refresh</button>
-          </div>
-        </div>
-        <div class="mb-4">
-          <label class="block mb-2 text-sm text-gray-300">Create New Database</label>
-          <div class="flex gap-2">
-            <input id="newDatabaseName" type="text" placeholder="crm"
-              class="flex-1 bg-gray-900 border border-gray-700 rounded px-3 py-2" />
-            <button onclick="createDatabase()" class="bg-green-600 hover:bg-green-700 px-4 py-2 rounded">Create</button>
-          </div>
-        </div>
-        <button onclick="deleteDatabase()" class="bg-red-600 hover:bg-red-700 px-4 py-2 rounded">Delete Active Database</button>
-      </div>
-
-      <div class="bg-gray-800 rounded-lg p-6">
-        <h2 class="text-xl font-bold mb-4">Table Management</h2>
-        <div class="mb-4">
-          <label class="block mb-2 text-sm text-gray-300">Active Table</label>
-          <div class="flex gap-2">
-            <select id="tableSelect" class="flex-1 bg-gray-900 border border-gray-700 rounded px-3 py-2"></select>
-            <button onclick="loadTables()" class="bg-gray-700 hover:bg-gray-600 px-4 py-2 rounded">Refresh</button>
-          </div>
-        </div>
-        <div class="mb-4">
-          <label class="block mb-2 text-sm text-gray-300">Table Name</label>
-          <input id="newTableName" type="text" placeholder="customers"
-            class="w-full bg-gray-900 border border-gray-700 rounded px-3 py-2" />
-        </div>
-        <div class="mb-4">
-          <label class="block mb-2 text-sm text-gray-300">Columns (JSON Array)</label>
-          <textarea id="tableColumns" rows="6" class="w-full bg-gray-900 text-green-400 font-mono text-xs p-3 rounded border border-gray-700">[
-  {"name":"id","type":"INTEGER","primaryKey":true,"autoIncrement":true},
-  {"name":"name","type":"TEXT","nullable":false},
-  {"name":"email","type":"TEXT","unique":true},
-  {"name":"status","type":"TEXT","default":"active"}
-]</textarea>
-        </div>
-        <div class="flex flex-wrap gap-2">
-          <button onclick="createTable()" class="bg-purple-600 hover:bg-purple-700 px-4 py-2 rounded">Create Table</button>
-          <button onclick="deleteTable()" class="bg-red-600 hover:bg-red-700 px-4 py-2 rounded">Delete Active Table</button>
-          <button onclick="readRows()" class="bg-indigo-600 hover:bg-indigo-700 px-4 py-2 rounded">Refresh Table Content</button>
-        </div>
-      </div>
-    </div>
-
-    <div class="bg-gray-800 rounded-lg p-6 mb-6">
-      <h2 class="text-xl font-bold mb-4">Rows CRUD</h2>
-      <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <div>
-          <label class="block mb-2 text-sm text-gray-300">Insert Row (JSON Object)</label>
-          <textarea id="insertRowData" rows="6" class="w-full bg-gray-900 text-green-400 font-mono text-xs p-3 rounded border border-gray-700">{
-  "name": "Andi",
-  "email": "andi@example.com",
-  "status": "active"
-}</textarea>
-          <button onclick="insertRow()" class="mt-3 bg-blue-600 hover:bg-blue-700 px-4 py-2 rounded">Insert Row</button>
-          <button onclick="readRows()" class="mt-3 ml-2 bg-gray-700 hover:bg-gray-600 px-4 py-2 rounded">Read Rows</button>
-        </div>
-
-        <div>
-          <label class="block mb-2 text-sm text-gray-300">Where Filter</label>
-          <input id="whereClause" type="text" value="email = ?"
-            class="w-full bg-gray-900 border border-gray-700 rounded px-3 py-2 mb-2" />
-          <label class="block mb-2 text-sm text-gray-300">Where Args (JSON Array)</label>
-          <textarea id="whereArgs" rows="3" class="w-full bg-gray-900 text-green-400 font-mono text-xs p-3 rounded border border-gray-700 mb-2">["andi@example.com"]</textarea>
-          <label class="block mb-2 text-sm text-gray-300">Update Data (JSON Object)</label>
-          <textarea id="updateWhereData" rows="3" class="w-full bg-gray-900 text-green-400 font-mono text-xs p-3 rounded border border-gray-700">{
-  "status": "inactive"
-}</textarea>
-          <div class="mt-3">
-            <button onclick="searchRows()" class="bg-cyan-600 hover:bg-cyan-700 px-4 py-2 rounded">Search</button>
-            <button onclick="updateRowsByWhere()" class="ml-2 bg-yellow-600 hover:bg-yellow-700 px-4 py-2 rounded">Update</button>
-            <button onclick="deleteRowsByWhere()" class="ml-2 bg-red-600 hover:bg-red-700 px-4 py-2 rounded">Delete</button>
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <div class="bg-gray-800 rounded-lg p-6 mb-6">
-      <h2 class="text-2xl font-bold mb-4">Execute SQL Query</h2>
-      <div class="mb-4">
-        <label class="block mb-2 text-sm text-gray-300">Database (global atau nama database)</label>
-        <input id="databaseName" type="text" placeholder="global"
-          class="w-full bg-gray-900 text-white font-mono text-sm p-3 rounded border border-gray-700 focus:outline-none focus:ring-2 focus:ring-purple-500" />
-      </div>
-      <textarea id="sqlQuery" rows="6" placeholder="SELECT * FROM users LIMIT 10;" 
-        class="w-full bg-gray-900 text-green-400 font-mono text-sm p-4 rounded border border-gray-700 focus:outline-none focus:ring-2 focus:ring-purple-500"></textarea>
-      <button onclick="executeQuery()" class="mt-4 bg-purple-600 hover:bg-purple-700 px-6 py-2 rounded-lg font-semibold">Execute</button>
-    </div>
-    
-    <div id="results" class="bg-gray-800 rounded-lg p-6">
-      <h3 class="text-xl font-bold mb-4">Results</h3>
-      <div id="resultsContent" class="text-gray-400">Enter a query and click Execute</div>
-    </div>
-  </div>
-  
-  <script>
-    function getActiveDatabase() {
-      const selected = document.getElementById('databaseSelect');
-      if (!selected || !selected.value) return 'global';
-      return selected.value;
-    }
-
-    function getActiveTable() {
-      const selected = document.getElementById('tableSelect');
-      return selected && selected.value ? selected.value : '';
-    }
-
-    function showMessage(type, message) {
-      const el = document.getElementById('dbMessage');
-      const colors = {
-        success: 'bg-green-600',
-        error: 'bg-red-600',
-        info: 'bg-blue-600',
-      };
-      el.innerHTML = '<div class="' + (colors[type] || colors.info) + ' text-white px-4 py-2 rounded">' + message + '</div>';
-      setTimeout(() => {
-        if (el.innerHTML.includes(message)) {
-          el.innerHTML = '';
-        }
-      }, 3000);
-    }
-
-    function escapeHtml(value) {
-      return String(value)
-        .replaceAll('&', '&amp;')
-        .replaceAll('<', '&lt;')
-        .replaceAll('>', '&gt;')
-        .replaceAll('"', '&quot;')
-        .replaceAll("'", '&#39;');
-    }
-
-    async function loadDatabases() {
-      try {
-        const res = await fetch('/admin/database/databases');
-        const data = await res.json();
-        if (!data.success) {
-          showMessage('error', data.error || 'Failed to load databases');
-          return;
-        }
-
-        const select = document.getElementById('databaseSelect');
-        const current = select.value || 'global';
-        const databases = data.data.databases || [];
-        select.innerHTML = databases.map((name) => '<option value="' + escapeHtml(name) + '">' + escapeHtml(name) + '</option>').join('');
-        select.value = databases.includes(current) ? current : (databases[0] || 'global');
-        document.getElementById('databaseName').value = select.value || 'global';
-        await loadTables();
-      } catch (err) {
-        showMessage('error', 'Failed to load databases: ' + err.message);
-      }
-    }
-
-    async function createDatabase() {
-      const name = document.getElementById('newDatabaseName').value.trim();
-      if (!name) {
-        showMessage('error', 'Database name is required');
-        return;
-      }
-
-      try {
-        const res = await fetch('/admin/database/databases', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ name }),
-        });
-        const data = await res.json();
-        if (!data.success) {
-          showMessage('error', data.error || 'Failed to create database');
-          return;
-        }
-        showMessage('success', 'Database created: ' + name);
-        document.getElementById('newDatabaseName').value = '';
-        await loadDatabases();
-        document.getElementById('databaseSelect').value = name;
-        document.getElementById('databaseName').value = name;
-        await loadTables();
-      } catch (err) {
-        showMessage('error', 'Failed to create database: ' + err.message);
-      }
-    }
-
-    async function deleteDatabase() {
-      const database = getActiveDatabase();
-      if (database === 'global') {
-        showMessage('error', 'Database global tidak bisa dihapus');
-        return;
-      }
-      if (!confirm('Delete database ' + database + '?')) return;
-
-      try {
-        const res = await fetch('/admin/database/databases/' + encodeURIComponent(database), { method: 'DELETE' });
-        const data = await res.json();
-        if (!data.success) {
-          showMessage('error', data.error || 'Failed to delete database');
-          return;
-        }
-        showMessage('success', 'Database deleted: ' + database);
-        await loadDatabases();
-      } catch (err) {
-        showMessage('error', 'Failed to delete database: ' + err.message);
-      }
-    }
-
-    async function loadTables() {
-      const database = getActiveDatabase();
-      document.getElementById('databaseName').value = database;
-
-      try {
-        const res = await fetch('/admin/database/databases/' + encodeURIComponent(database) + '/tables');
-        const data = await res.json();
-        if (!data.success) {
-          showMessage('error', data.error || 'Failed to load tables');
-          return;
-        }
-
-        const tables = data.data.tables || [];
-        const select = document.getElementById('tableSelect');
-        const current = select.value || '';
-        select.innerHTML = tables.map((name) => '<option value="' + escapeHtml(name) + '">' + escapeHtml(name) + '</option>').join('');
-        if (tables.length > 0) {
-          select.value = tables.includes(current) ? current : tables[0];
-        }
-      } catch (err) {
-        showMessage('error', 'Failed to load tables: ' + err.message);
-      }
-    }
-
-    async function createTable() {
-      const database = getActiveDatabase();
-      const tableName = document.getElementById('newTableName').value.trim();
-      const columnsRaw = document.getElementById('tableColumns').value;
-
-      if (!tableName) {
-        showMessage('error', 'Table name is required');
-        return;
-      }
-
-      let columns;
-      try {
-        columns = JSON.parse(columnsRaw);
-      } catch {
-        showMessage('error', 'Columns JSON is invalid');
-        return;
-      }
-
-      try {
-        const res = await fetch('/admin/database/databases/' + encodeURIComponent(database) + '/tables', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ tableName, columns }),
-        });
-        const data = await res.json();
-        if (!data.success) {
-          showMessage('error', data.error || 'Failed to create table');
-          return;
-        }
-        showMessage('success', 'Table created: ' + tableName);
-        document.getElementById('newTableName').value = '';
-        await loadTables();
-        document.getElementById('tableSelect').value = tableName;
-      } catch (err) {
-        showMessage('error', 'Failed to create table: ' + err.message);
-      }
-    }
-
-    async function deleteTable() {
-      const database = getActiveDatabase();
-      const table = getActiveTable();
-
-      if (!table) {
-        showMessage('error', 'Pilih table terlebih dahulu');
-        return;
-      }
-
-      if (!confirm('Delete table ' + table + ' di database ' + database + '?')) return;
-
-      try {
-        const res = await fetch('/admin/database/databases/' + encodeURIComponent(database) + '/tables/' + encodeURIComponent(table), {
-          method: 'DELETE',
-        });
-        const data = await res.json();
-        if (!data.success) {
-          showMessage('error', data.error || 'Failed to delete table');
-          return;
-        }
-
-        showMessage('success', 'Table deleted: ' + table);
-        await loadTables();
-        document.getElementById('resultsContent').innerHTML = '<div class="text-gray-400">Table deleted. Select table lain untuk lihat isi.</div>';
-      } catch (err) {
-        showMessage('error', 'Failed to delete table: ' + err.message);
-      }
-    }
-
-    async function insertRow() {
-      const database = getActiveDatabase();
-      const table = getActiveTable();
-      if (!table) {
-        showMessage('error', 'Pilih table terlebih dahulu');
-        return;
-      }
-
-      let rowData;
-      try {
-        rowData = JSON.parse(document.getElementById('insertRowData').value);
-      } catch {
-        showMessage('error', 'Insert row JSON tidak valid');
-        return;
-      }
-
-      try {
-        const res = await fetch('/admin/database/databases/' + encodeURIComponent(database) + '/tables/' + encodeURIComponent(table) + '/rows', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ data: rowData }),
-        });
-        const data = await res.json();
-        if (!data.success) {
-          showMessage('error', data.error || 'Failed to insert row');
-          return;
-        }
-        showMessage('success', 'Row inserted. Affected: ' + (data.data.rowsAffected || 0));
-        await readRows();
-      } catch (err) {
-        showMessage('error', 'Failed to insert row: ' + err.message);
-      }
-    }
-
-    async function readRows() {
-      const database = getActiveDatabase();
-      const table = getActiveTable();
-      if (!table) {
-        showMessage('error', 'Pilih table terlebih dahulu');
-        return;
-      }
-
-      const resultsContent = document.getElementById('resultsContent');
-      resultsContent.innerHTML = '<div class="text-blue-400">Loading rows...</div>';
-
-      try {
-        const res = await fetch('/admin/database/databases/' + encodeURIComponent(database) + '/tables/' + encodeURIComponent(table) + '/rows?limit=50&order=DESC');
-        const data = await res.json();
-        if (!data.success) {
-          resultsContent.innerHTML = '<div class="text-red-400">Error: ' + (data.error || 'Failed to read rows') + '</div>';
-          return;
-        }
-
-        renderRowsResult(data.data);
-      } catch (err) {
-        resultsContent.innerHTML = '<div class="text-red-400">Error: ' + err.message + '</div>';
-      }
-    }
-
-    function parseWherePayload() {
-      const where = document.getElementById('whereClause').value.trim();
-      const whereArgsRaw = document.getElementById('whereArgs').value.trim() || '[]';
-
-      if (!where) {
-        throw new Error('Where clause is required');
-      }
-
-      let whereArgs;
-      try {
-        whereArgs = JSON.parse(whereArgsRaw);
-      } catch {
-        throw new Error('Where args JSON tidak valid');
-      }
-
-      if (!Array.isArray(whereArgs)) {
-        throw new Error('Where args harus array');
-      }
-
-      return { where, whereArgs };
-    }
-
-    async function searchRows() {
-      const database = getActiveDatabase();
-      const table = getActiveTable();
-      if (!table) {
-        showMessage('error', 'Pilih table terlebih dahulu');
-        return;
-      }
-
-      let wherePayload;
-      try {
-        wherePayload = parseWherePayload();
-      } catch (err) {
-        showMessage('error', err.message);
-        return;
-      }
-
-      const resultsContent = document.getElementById('resultsContent');
-      resultsContent.innerHTML = '<div class="text-blue-400">Searching rows...</div>';
-
-      try {
-        const res = await fetch('/admin/database/databases/' + encodeURIComponent(database) + '/tables/' + encodeURIComponent(table) + '/rows/search', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ...wherePayload, limit: 50, offset: 0, order: 'DESC' }),
-        });
-        const data = await res.json();
-        if (!data.success) {
-          resultsContent.innerHTML = '<div class="text-red-400">Error: ' + (data.error || 'Search failed') + '</div>';
-          return;
-        }
-        renderRowsResult(data.data);
-      } catch (err) {
-        resultsContent.innerHTML = '<div class="text-red-400">Error: ' + err.message + '</div>';
-      }
-    }
-
-    async function updateRowsByWhere() {
-      const database = getActiveDatabase();
-      const table = getActiveTable();
-      if (!table) {
-        showMessage('error', 'Pilih table terlebih dahulu');
-        return;
-      }
-
-      let wherePayload;
-      let updateData;
-      try {
-        wherePayload = parseWherePayload();
-        updateData = JSON.parse(document.getElementById('updateWhereData').value);
-      } catch (err) {
-        showMessage('error', err.message || 'Payload tidak valid');
-        return;
-      }
-
-      try {
-        const res = await fetch('/admin/database/databases/' + encodeURIComponent(database) + '/tables/' + encodeURIComponent(table) + '/rows', {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ data: updateData, ...wherePayload }),
-        });
-        const data = await res.json();
-        if (!data.success) {
-          showMessage('error', data.error || 'Update failed');
-          return;
-        }
-        showMessage('success', 'Rows updated: ' + (data.data.rowsAffected || 0));
-        await searchRows();
-      } catch (err) {
-        showMessage('error', 'Update failed: ' + err.message);
-      }
-    }
-
-    async function deleteRowsByWhere() {
-      const database = getActiveDatabase();
-      const table = getActiveTable();
-      if (!table) {
-        showMessage('error', 'Pilih table terlebih dahulu');
-        return;
-      }
-
-      let wherePayload;
-      try {
-        wherePayload = parseWherePayload();
-      } catch (err) {
-        showMessage('error', err.message);
-        return;
-      }
-
-      if (!confirm('Delete rows di table ' + table + ' dengan filter saat ini?')) return;
-
-      try {
-        const res = await fetch('/admin/database/databases/' + encodeURIComponent(database) + '/tables/' + encodeURIComponent(table) + '/rows', {
-          method: 'DELETE',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(wherePayload),
-        });
-        const data = await res.json();
-        if (!data.success) {
-          showMessage('error', data.error || 'Delete failed');
-          return;
-        }
-        showMessage('success', 'Rows deleted: ' + (data.data.rowsAffected || 0));
-        await readRows();
-      } catch (err) {
-        showMessage('error', 'Delete failed: ' + err.message);
-      }
-    }
-
-    function renderRowsResult(result) {
-      const resultsContent = document.getElementById('resultsContent');
-      if (!result.rows || result.rows.length === 0) {
-        resultsContent.innerHTML = '<div class="text-gray-400">No rows found</div>';
-        return;
-      }
-
-      let html = '<div class="overflow-x-auto"><table class="w-full text-sm"><thead class="bg-gray-700"><tr>';
-      (result.columns || []).forEach((col) => {
-        html += '<th class="px-4 py-2 text-left">' + escapeHtml(col) + '</th>';
-      });
-      html += '</tr></thead><tbody>';
-      result.rows.forEach((row, i) => {
-        html += '<tr class="' + (i % 2 === 0 ? 'bg-gray-900' : 'bg-gray-800') + '">';
-        Object.values(row).forEach((val) => {
-          html += '<td class="px-4 py-2">' + (val !== null ? escapeHtml(val) : '<span class="text-gray-500">NULL</span>') + '</td>';
-        });
-        html += '</tr>';
-      });
-      html += '</tbody></table></div>';
-      html += '<div class="mt-4 text-gray-400">Rows returned: ' + result.rows.length + '</div>';
-      resultsContent.innerHTML = html;
-    }
-
-    async function executeQuery() {
-      const query = document.getElementById('sqlQuery').value;
-      const database = (document.getElementById('databaseName').value || 'global').trim() || 'global';
-      const resultsContent = document.getElementById('resultsContent');
-      
-      if (!query.trim()) {
-        resultsContent.innerHTML = '<div class="text-red-400">Please enter a query</div>';
-        return;
-      }
-      
-      resultsContent.innerHTML = '<div class="text-blue-400">Executing query...</div>';
-      
-      try {
-        const res = await fetch('/admin/database/query', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-          body: 'query=' + encodeURIComponent(query) + '&database=' + encodeURIComponent(database)
-        });
-        const data = await res.json();
-        
-        if (data.success) {
-          const result = data.data || {};
-          if (result.rows && result.rows.length > 0) {
-            renderRowsResult(result);
-          } else {
-            resultsContent.innerHTML = '<div class="text-green-400">Query executed successfully. Rows affected: ' + (result.rowsAffected || 0) + '</div>';
-          }
-        } else {
-          resultsContent.innerHTML = '<div class="text-red-400">Error: ' + data.error + '</div>';
-        }
-      } catch (err) {
-        resultsContent.innerHTML = '<div class="text-red-400">Error: ' + err.message + '</div>';
-      }
-    }
-
-    document.getElementById('databaseSelect').addEventListener('change', async () => {
-      const activeDb = getActiveDatabase();
-      document.getElementById('databaseName').value = activeDb;
-      await loadTables();
-    });
-
-    document.getElementById('tableSelect').addEventListener('change', async () => {
-      if (getActiveTable()) {
-        await readRows();
-      }
-    });
-
-    loadDatabases();
-  </script>
-</body>
-</html>`;
+    return renderDatabaseExplorerPage();
 }
 
 function getS3BrowserPage(buckets: S3Bucket[], selectedBucket: string, objects: S3Object[], error?: string): string {
-  const selectedBucketSafe = escapeHtml(selectedBucket);
-  const bucketOptions = buckets.map((bucket) => {
-    const safeName = escapeHtml(bucket.name);
-    const selected = bucket.name === selectedBucket ? "selected" : "";
-    return `<option value="${safeName}" ${selected}>${safeName}</option>`;
-  }).join("");
-
-    return `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>V8Box - S3 Browser</title>
-  <script src="https://cdn.tailwindcss.com"></script>
-</head>
-<body class="bg-gray-900 text-white">
-  <nav class="bg-gray-800 border-b border-gray-700 px-6 py-4">
-    <div class="flex justify-between items-center">
-      <h1 class="text-2xl font-bold text-purple-400">S3 Browser</h1>
-      <div class="space-x-4">
-        <a href="/admin" class="text-gray-400 hover:text-white">Workers</a>
-        <a href="/admin/pages" class="text-gray-400 hover:text-white">Pages</a>
-        <a href="/admin/database" class="text-gray-400 hover:text-white">Database</a>
-        <a href="/admin/s3" class="text-purple-400 hover:text-purple-300">S3 Browser</a>
-        <a href="/admin/logout" class="text-red-400 hover:text-red-300">Logout</a>
-      </div>
-    </div>
-  </nav>
-  
-  <div class="container mx-auto px-6 py-8">
-    <h2 class="text-2xl font-bold mb-6">Bucket Management</h2>
-
-    <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
-      <div class="bg-gray-800 rounded-lg p-4">
-        <label class="block text-sm text-gray-300 mb-2">Active Bucket</label>
-        <select id="bucketSelect" onchange="switchBucket()" class="w-full bg-gray-900 border border-gray-700 rounded px-3 py-2">
-          ${bucketOptions || '<option value="">No buckets available</option>'}
-        </select>
-      </div>
-      <div class="bg-gray-800 rounded-lg p-4">
-        <label class="block text-sm text-gray-300 mb-2">Create New Bucket</label>
-        <div class="flex gap-2">
-          <input id="newBucketName" type="text" placeholder="my-project-bucket" class="flex-1 bg-gray-900 border border-gray-700 rounded px-3 py-2">
-          <button onclick="createBucket()" class="bg-green-600 hover:bg-green-700 px-4 py-2 rounded">Create</button>
-        </div>
-      </div>
-    </div>
-
-    <div class="flex flex-wrap gap-2 mb-6">
-      <button onclick="renameBucket()" class="bg-yellow-600 hover:bg-yellow-700 px-4 py-2 rounded">Edit Bucket</button>
-      <button onclick="deleteBucket()" class="bg-red-600 hover:bg-red-700 px-4 py-2 rounded">Delete Bucket</button>
-    </div>
-
-    <div class="bg-gray-800 rounded-lg p-4 mb-6">
-      <label class="block text-sm text-gray-300 mb-2">Upload File ke Bucket Aktif</label>
-      <div class="grid grid-cols-1 md:grid-cols-3 gap-2">
-        <input id="uploadFile" type="file" class="bg-gray-900 border border-gray-700 rounded px-3 py-2">
-        <input id="uploadKey" type="text" placeholder="object key (opsional)" class="bg-gray-900 border border-gray-700 rounded px-3 py-2">
-        <button onclick="uploadObject()" class="bg-blue-600 hover:bg-blue-700 px-4 py-2 rounded">Upload</button>
-      </div>
-      <p class="text-xs text-gray-400 mt-2">Jika object key kosong, nama file akan dipakai.</p>
-    </div>
-
-    <h3 class="text-xl font-semibold mb-4">Active Bucket: ${selectedBucketSafe || "-"}</h3>
-    
-    ${error ? `<div class="bg-red-600 text-white px-4 py-3 rounded mb-6">Error: ${error}</div>` : ""}
-    
-    <div class="bg-gray-800 rounded-lg overflow-hidden">
-      <table class="w-full">
-        <thead class="bg-gray-700">
-          <tr>
-            <th class="px-6 py-3 text-left">Key</th>
-            <th class="px-6 py-3 text-left">Size</th>
-            <th class="px-6 py-3 text-left">Last Modified</th>
-            <th class="px-6 py-3 text-right">Actions</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${objects.length === 0 ?
-            '<tr><td colspan="4" class="px-6 py-8 text-center text-gray-400">No objects found in bucket</td></tr>' :
-            objects.map(obj => `
-              <tr class="border-t border-gray-700 hover:bg-gray-700/50">
-                <td class="px-6 py-4 font-mono text-sm">${escapeHtml(obj.key)}</td>
-                <td class="px-6 py-4">${(obj.size / 1024).toFixed(2)} KB</td>
-                <td class="px-6 py-4">${obj.lastModified ? new Date(obj.lastModified).toLocaleString() : "-"}</td>
-                <td class="px-6 py-4 text-right">
-                  <button onclick='deleteObject(${JSON.stringify(obj.key)})' class="text-red-400 hover:text-red-300">Delete</button>
-                </td>
-              </tr>
-            `).join("")}
-        </tbody>
-      </table>
-    </div>
-  </div>
-  
-  <script>
-    const activeBucket = ${JSON.stringify(selectedBucket)};
-
-    function switchBucket() {
-      const selected = document.getElementById('bucketSelect').value;
-      if (!selected) return;
-      location.href = '/admin/s3?bucket=' + encodeURIComponent(selected);
-    }
-
-    async function createBucket() {
-      const bucketName = document.getElementById('newBucketName').value.trim().toLowerCase();
-      if (!bucketName) {
-        alert('Bucket name is required');
-        return;
-      }
-
-      try {
-        const res = await fetch('/admin/s3/buckets', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-          body: 'bucketName=' + encodeURIComponent(bucketName)
-        });
-        const data = await res.json();
-        if (data.success) {
-          location.href = '/admin/s3?bucket=' + encodeURIComponent(bucketName);
-        } else {
-          alert('Error: ' + data.error);
-        }
-      } catch (err) {
-        alert('Error: ' + err.message);
-      }
-    }
-
-    async function renameBucket() {
-      if (!activeBucket) {
-        alert('No active bucket selected');
-        return;
-      }
-
-      const newName = prompt('Rename bucket ' + activeBucket + ' to:', activeBucket);
-      if (!newName || newName.trim().toLowerCase() === activeBucket) return;
-
-      try {
-        const res = await fetch('/admin/s3/buckets/' + encodeURIComponent(activeBucket), {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-          body: 'newName=' + encodeURIComponent(newName.trim().toLowerCase())
-        });
-        const data = await res.json();
-        if (data.success) {
-          location.href = '/admin/s3?bucket=' + encodeURIComponent(newName.trim().toLowerCase());
-        } else {
-          alert('Error: ' + data.error);
-        }
-      } catch (err) {
-        alert('Error: ' + err.message);
-      }
-    }
-
-    async function deleteBucket() {
-      if (!activeBucket) {
-        alert('No active bucket selected');
-        return;
-      }
-
-      if (!confirm('Delete bucket ' + activeBucket + ' and all objects inside it?')) return;
-
-      try {
-        const res = await fetch('/admin/s3/buckets/' + encodeURIComponent(activeBucket), { method: 'DELETE' });
-        const data = await res.json();
-        if (data.success) {
-          location.href = '/admin/s3';
-        } else {
-          alert('Error: ' + data.error);
-        }
-      } catch (err) {
-        alert('Error: ' + err.message);
-      }
-    }
-
-    async function deleteObject(key) {
-      if (!activeBucket) {
-        alert('No active bucket selected');
-        return;
-      }
-
-      if (!confirm('Delete object: ' + key + '?')) return;
-      try {
-        const res = await fetch('/admin/s3/object/' + encodeURIComponent(key) + '?bucket=' + encodeURIComponent(activeBucket), { method: 'DELETE' });
-        const data = await res.json();
-        if (data.success) {
-          location.reload();
-        } else {
-          alert('Error: ' + data.error);
-        }
-      } catch (err) {
-        alert('Error: ' + err.message);
-      }
-    }
-
-    async function uploadObject() {
-      if (!activeBucket) {
-        alert('No active bucket selected');
-        return;
-      }
-
-      const fileInput = document.getElementById('uploadFile');
-      const keyInput = document.getElementById('uploadKey');
-      const file = fileInput.files && fileInput.files[0];
-
-      if (!file) {
-        alert('Pilih file terlebih dahulu');
-        return;
-      }
-
-      const formData = new FormData();
-      formData.append('bucket', activeBucket);
-      formData.append('file', file);
-      if (keyInput.value.trim()) {
-        formData.append('key', keyInput.value.trim());
-      }
-
-      try {
-        const res = await fetch('/admin/s3/object', {
-          method: 'POST',
-          body: formData,
-        });
-        const data = await res.json();
-        if (data.success) {
-          location.reload();
-        } else {
-          alert('Error: ' + data.error);
-        }
-      } catch (err) {
-        alert('Error: ' + err.message);
-      }
-    }
-  </script>
-</body>
-</html>`;
+    return renderS3BrowserPage(buckets, selectedBucket, objects, error);
 }
 
 // ============================================================================
