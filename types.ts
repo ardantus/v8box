@@ -1,7 +1,3 @@
-declare global {
-  const Deno: any;
-}
-
 import type { LibSQLClient, Redis, S3ClientType } from "./deps.ts";
 
 // Service Context injected into Workers

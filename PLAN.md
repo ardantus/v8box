@@ -1,4 +1,5 @@
 # V8Box - Development Roadmap & Ideas
+> Current installation and readiness: see [Private Edition deployment](docs/PRIVATE-EDITION-DEPLOYMENT.md) and [implementation status](docs/IMPLEMENTATION-STATUS.md). Historical Deno 1 and installer commands below are superseded.
 
 Dokumen ini berisi ide-ide pengembangan dan improvement untuk V8Box platform.
 

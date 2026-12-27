@@ -1,8 +1,3 @@
-import * as fs from "node:fs";
-import * as fsp from "node:fs/promises";
-import * as path from "node:path";
-import { pathToFileURL } from "node:url";
-import { spawn } from "node:child_process";
 import {
     Hono,
     getCookie,
@@ -24,50 +19,114 @@ import {
     join,
     extname,
     ensureDir,
-    serve,
 } from "./deps.ts";
-import type { Context, Next } from "./deps.ts";
+  import type { Context, Next } from "./deps.ts";
 import type { ServiceContext, ApiResponse, ExecutionLog, PageProject, S3Object, S3Bucket } from "./types.ts";
 import {
     renderLoginPage,
-    renderOverviewPage,
+    renderDashboardOverviewPage,
     renderWorkersListPage,
     renderWorkerEditorPage,
-    renderPagesPage,
-    renderDatabasePage,
-    renderS3Page,
+    renderPagesManagerPage,
+    renderDatabaseExplorerPage,
+    renderS3BrowserPage,
+} from "./ui/pages.ts";
+import type { WorkerListItem } from "./ui/pages.ts";
+import {
     renderServiceCatalogPage,
-    renderCloudflarePage,
-    renderActivityPage,
-} from "./ui.ts";
+    renderCloudflareIntegrationPage,
+} from "./ui/catalog.ts";
+import {
+    SessionStore,
+    LoginRateLimiter,
+    ApiTokenStore,
+    AuditLogger,
+    validateZipEntries,
+    verifyGitWebhookSignature,
+} from "./core/security.ts";
+import { ProjectStore } from "./core/projects.ts";
+import type { ResourceKind } from "./core/projects.ts";
+import { CronRegistry } from "./core/cron.ts";
+import { SecretStore, RouteRegistry, renderCaddyRoutes } from "./core/secrets.ts";
+import { DeploymentStore } from "./core/deployments.ts";
+import { TelemetryStore } from "./core/observability.ts";
+import { BackupManager } from "./core/backup.ts";
+import {
+    WorkflowEngine,
+    ContainerRegistry,
+    VectorStore,
+    AiGatewayRegistry,
+    BrowserJobRegistry,
+} from "./core/advanced.ts";
+import type { AiProviderKind } from "./core/advanced.ts";
+import { UserStore } from "./core/users.ts";
+import type { UserRole } from "./core/users.ts";
+import { CloudflareIntegrationManager } from "./core/cloudflare.ts";
+import type { DeploymentMode } from "./core/cloudflare.ts";
+import { canAccessControlPlane, tokenAllowsRoute, isAllowedAdminHost, isSameOriginMutation } from "./core/access.ts";
+import { LiteSql, LiteCache, LiteS3 } from "./core/lite-services.ts";
+import { KVStore } from "./core/kv.ts";
+import { snapshotPages, installPages, serveStaticPage } from "./core/pages-runtime.ts";
+import { BindingRegistry } from "./core/bindings.ts";
+import { dataDispatcher, validateDataBinding, owns, dataKinds, executeD1, type ActorEvent } from "./core/binding-bridge.ts";
+import { Buffer } from "node:buffer";
+import type { BindingDefinition } from "./core/bindings.ts";
+import { WorkerdRuntimeManager } from "./core/runtime.ts";
+import { DurableObjectStore } from "./core/durable_objects.ts";
+import { DurableQueueStore } from "./core/queues.ts";
+import {
+    renderProjectsPage,
+    renderCronPage,
+    renderKvPage,
+    renderDurableObjectsPage,
+    renderQueuesPage,
+    renderRoutesPage,
+    renderTokensPage,
+    renderSecretsPage,
+    renderAuditPage,
+    renderObservabilityPage,
+    renderDeploymentsPage,
+    renderBackupsPage,
+    renderWorkflowsPage,
+    renderContainersPage,
+    renderVectorPage,
+    renderAiGatewayPage,
+    renderWorkersAiPage,
+    renderBrowserAutomationPage,
+    renderUsersPage,
+    renderSystemSettingsPage,
+} from "./ui/platform-pages.ts";
 
 // ============================================================================
 // CONFIGURATION
 // ============================================================================
 
-const getEnv = (k: string) => (typeof Deno !== "undefined" ? Deno.env.get(k) : process.env[k]);
-
-const s3DefaultBucket = getEnv("S3_DEFAULT_BUCKET") || getEnv("S3_BUCKET") || "v8box";
-const s3ProjectsBucket = getEnv("S3_PROJECTS_BUCKET") || `${s3DefaultBucket}-projects`;
-const s3FunctionsBucket = getEnv("S3_FUNCTIONS_BUCKET") || `${s3DefaultBucket}-functions`;
+const s3DefaultBucket = Deno.env.get("S3_DEFAULT_BUCKET") || Deno.env.get("S3_BUCKET") || "v8box";
+const s3ProjectsBucket = Deno.env.get("S3_PROJECTS_BUCKET") || `${s3DefaultBucket}-projects`;
+const s3FunctionsBucket = Deno.env.get("S3_FUNCTIONS_BUCKET") || `${s3DefaultBucket}-functions`;
 
 const config = {
-    adminPassword: getEnv("ADMIN_PASSWORD") || "admin123",
-    libsqlUrl: getEnv("LIBSQL_URL") || "file:./v8box.db",
-    libsqlAuthToken: getEnv("LIBSQL_AUTH_TOKEN"),
-    valkeyUrl: getEnv("VALKEY_URL") || "redis://localhost:6379",
-    s3Endpoint: getEnv("S3_ENDPOINT") || "http://localhost:8333",
-    s3AccessKey: getEnv("S3_ACCESS_KEY") || "",
-    s3SecretKey: getEnv("S3_SECRET_KEY") || "",
-    s3DefaultBucket,
-    s3ProjectsBucket,
-    s3FunctionsBucket,
-    s3Region: getEnv("S3_REGION") || "us-east-1",
-    domain: getEnv("DOMAIN") || "localhost",
-    port: 3000,
+    adminPassword: Deno.env.get("ADMIN_PASSWORD") || "",
+    libsqlUrl: Deno.env.get("LIBSQL_URL") || "http://localhost:8080",
+    libsqlAuthToken: Deno.env.get("LIBSQL_AUTH_TOKEN"),
+    valkeyUrl: Deno.env.get("VALKEY_URL") || "redis://localhost:6379",
+    s3Endpoint: Deno.env.get("S3_ENDPOINT") || "http://localhost:8333",
+    s3AccessKey: Deno.env.get("S3_ACCESS_KEY") || "",
+    s3SecretKey: Deno.env.get("S3_SECRET_KEY") || "",
+  s3DefaultBucket,
+  s3ProjectsBucket,
+  s3FunctionsBucket,
+    s3Region: Deno.env.get("S3_REGION") || "us-east-1",
+    domain: Deno.env.get("DOMAIN") || "domain.tld",
+    port: parseInt(Deno.env.get("PORT") || "8000"),
 };
 
-const isLocalhostMode = config.domain === "localhost" || config.domain === "domain.tld" || !config.domain;
+  const isLocalhostMode = config.domain === "localhost";
+if (!config.adminPassword || (!config.adminPassword.startsWith("scrypt$") &&
+    (config.adminPassword.length < 12 || ["admin123", "rootpassword", "your-secure-password"].includes(config.adminPassword)))) {
+    throw new Error("Set ADMIN_PASSWORD to a strong password (at least 12 characters) before startup");
+}
+if (!Number.isInteger(config.port) || config.port < 1 || config.port > 65535) throw new Error("Invalid PORT");
 
   function getWorkerBaseUrl(): string {
     if (isLocalhostMode) {
@@ -88,7 +147,9 @@ const isLocalhostMode = config.domain === "localhost" || config.domain === "doma
 // ============================================================================
 
 // LibSQL Client
-const db = createClient({
+const liteMode = Deno.env.get("V8BOX_PROFILE") === "lite";
+const liteKv = liteMode ? new KVStore("./storage/legacy-cache.sqlite") : null;
+const db = liteMode ? new LiteSql("./storage/legacy.sqlite") : createClient({
     url: config.libsqlUrl,
     authToken: config.libsqlAuthToken,
 });
@@ -96,13 +157,10 @@ const DATABASE_META_TABLE = "__v8box_databases";
 const TABLE_META_TABLE = "__v8box_tables";
 
 // Valkey (Redis) Client
-const cache = await connect({
-    hostname: new URL(config.valkeyUrl).hostname,
-    port: parseInt(new URL(config.valkeyUrl).port || "6379"),
-});
+const cache = liteKv ? new LiteCache(liteKv) : await connect(config.valkeyUrl);
 
 // S3 Client
-const s3 = new S3Client({
+const s3 = liteMode ? new LiteS3() : new S3Client({
     endpoint: config.s3Endpoint,
     region: config.s3Region,
     credentials: {
@@ -170,7 +228,7 @@ async function ensureDatabaseMetadataTables(): Promise<void> {
 await ensureDatabaseMetadataTables();
 
 // Service Context for Workers
-const services: ServiceContext = { db, cache, s3: s3 as any };
+const services = { db, cache, s3 } as unknown as ServiceContext;
 
 // ============================================================================
 // UTILITIES
@@ -202,7 +260,7 @@ async function logExecution(funcName: string, log: ExecutionLog): Promise<void> 
         await ensureDir("./logs");
         const logPath = `./logs/${funcName}.log`;
         const logLine = `[${log.timestamp}] ${log.status.toUpperCase()} - Duration: ${log.duration}ms${log.error ? ` - Error: ${log.error}` : ""}\n`;
-        await fsp.appendFile(logPath, logLine, "utf-8");
+        await Deno.writeTextFile(logPath, logLine, { append: true });
     } catch (error) {
         console.error("Failed to write log:", error);
     }
@@ -215,51 +273,12 @@ async function readLastLogs(funcName: string, lines = 50): Promise<string[]> {
         if (!await exists(logPath)) {
             return [];
         }
-        const content = await fsp.readFile(logPath, "utf-8");
+        const content = await Deno.readTextFile(logPath);
         const allLines = content.split("\n").filter(line => line.trim());
         return allLines.slice(-lines);
     } catch {
         return [];
     }
-}
-
-async function getAllExecutionLogs(): Promise<Array<{ func: string; status: string; duration: number; timestamp: string; error?: string }>> {
-    const logs: Array<{ func: string; status: string; duration: number; timestamp: string; error?: string }> = [];
-    try {
-        await ensureDir("./logs");
-        const entries = await fsp.readdir("./logs", { withFileTypes: true });
-        for (const entry of entries) {
-            if (entry.isFile() && entry.name.endsWith(".log")) {
-                const funcName = entry.name.replace(".log", "");
-                const content = await fsp.readFile(path.join("./logs", entry.name), "utf-8");
-                const lines = content.split("\n").filter((l) => l.trim().length > 0);
-                for (const line of lines) {
-                    const match = line.match(/^\[(.*?)\]\s+(SUCCESS|ERROR)\s+-\s+Duration:\s+(\d+)ms(?:\s+-\s+Error:\s+(.*))?$/);
-                    if (match) {
-                        logs.push({
-                            func: funcName,
-                            timestamp: match[1],
-                            status: match[2].toLowerCase(),
-                            duration: parseInt(match[3]),
-                            error: match[4] || undefined,
-                        });
-                    } else {
-                        logs.push({
-                            func: funcName,
-                            timestamp: new Date().toISOString(),
-                            status: "success",
-                            duration: 0,
-                        });
-                    }
-                }
-            }
-        }
-    } catch {
-        // logs directory empty or missing
-    }
-
-    logs.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
-    return logs;
 }
 
 // Get MIME type from extension
@@ -476,152 +495,964 @@ async function subdomainRouter(c: Context, next: Next) {
     await next();
 }
 
-// Admin authentication middleware
-async function adminAuth(c: Context, next: Next) {
-    const sessionToken = getCookie(c, "admin_session");
+// Security & Project Stores (M01 & M02)
+const sessionStore = new SessionStore({ filePath: "./storage/sessions.json" });
+const loginRateLimiter = new LoginRateLimiter(5, 15 * 60 * 1000);
+const apiTokenStore = new ApiTokenStore("./storage/api-tokens.json");
+const auditLogger = new AuditLogger("./logs/audit.jsonl");
+const projectStore = new ProjectStore("./storage/projects.json");
+const cronRegistry = new CronRegistry("./storage/crons.json");
+const secretStore = new SecretStore(Deno.env.get("V8BOX_MASTER_KEY") || config.adminPassword, "./storage/secrets.enc.json");
+const routeRegistry = new RouteRegistry("./storage/routes.json");
+const deploymentStore = new DeploymentStore("./storage/deployments.json", "./storage/artifacts");
+const telemetryStore = new TelemetryStore("./logs/telemetry.jsonl");
+const backupManager = new BackupManager("./storage/backups");
+const workflowEngine = new WorkflowEngine("./storage/workflows.json");
+const containerRegistry = new ContainerRegistry("./storage/containers.json");
+const vectorStore = new VectorStore("./storage/vectors.json");
+const aiGatewayRegistry = new AiGatewayRegistry("./storage/ai-gateway.json", Deno.env.get("V8BOX_MASTER_KEY") || config.adminPassword);
+const browserJobRegistry = new BrowserJobRegistry("./storage/browser-jobs.json");
+const userStore = new UserStore("./storage/users.json", config.adminPassword);
+const cfManager = new CloudflareIntegrationManager("./storage/cloudflare.json");
+const workerdManager = new WorkerdRuntimeManager();
+const bindingRegistry = new BindingRegistry();
+let previewActive=0;
+const kvStore = new KVStore();
+const doStore = new DurableObjectStore();
+const queueStore = new DurableQueueStore();
+kvStore.importLegacy("./storage/kv-store.json");
+doStore.importLegacy("./storage/do-store.json");
+queueStore.importLegacy("./storage/queue-store.json");
 
-    // Check if authenticated
-    if (sessionToken === "authenticated") {
+// Admin authentication middleware (M01: real sessions, rate limiting, bearer tokens)
+async function adminAuth(c: Context, next: Next) {
+    const host = c.req.header("host") || "";
+    if (!isAllowedAdminHost(host, config.domain)) return c.json<ApiResponse>({ success: false, error: "Wrong admin host" }, 403);
+    if (!isSameOriginMutation(c.req.method, c.req.header("origin"), host, c.req.header("sec-fetch-site"))) {
+        return c.json<ApiResponse>({ success: false, error: "Cross-origin admin mutation denied" }, 403);
+    }
+    // Only accept forwarded addresses from the configured reverse proxy.
+    const clientIp = Deno.env.get("TRUST_PROXY") === "true"
+        ? (c.req.header("x-forwarded-for")?.split(",")[0]?.trim() || "local")
+        : "local";
+    const sessionToken = getCookie(c, "admin_session");
+    const authHeader = c.req.header("authorization") || "";
+
+    // 1. Check valid server-side session
+    const session = sessionStore.validate(sessionToken);
+    if (session) {
+        const user = userStore.findByUsername(session.subject);
+        if (!user || !canAccessControlPlane(user.role, user.active)) {
+            sessionStore.revoke(sessionToken);
+            return c.json<ApiResponse>({ success: false, error: "Owner role required" }, 403);
+        }
+        c.set("actor", session.subject);
         await next();
         return;
     }
 
-    // Check if login attempt
+    // 2. Check scoped Bearer API token
+    if (authHeader.startsWith("Bearer ")) {
+        const rawToken = authHeader.slice(7).trim();
+        const verified = apiTokenStore.verify(rawToken);
+        if (verified) {
+            if (!tokenAllowsRoute(verified, c.req.method, c.req.path)) {
+                auditLogger.record({ actor: `token:${verified.name}`, action: "auth.scope", resource: c.req.path, status: "denied" });
+                return c.json<ApiResponse>({ success: false, error: "Insufficient token scope" }, 403);
+            }
+            c.set("actor", `token:${verified.name}`);
+            await next();
+            return;
+        }
+        auditLogger.record({ actor: "anonymous", action: "auth.token", resource: c.req.path, status: "denied", ip: clientIp });
+        return c.json<ApiResponse>({ success: false, error: "Invalid or expired API token" }, 401);
+    }
+
+    // 3. Handle login attempt with rate limiting & scrypt verification
     if (c.req.method === "POST" && c.req.path === "/admin/login") {
+        const rate = loginRateLimiter.check(clientIp);
+        if (!rate.allowed) {
+            auditLogger.record({ actor: "anonymous", action: "auth.login", resource: "/admin/login", status: "denied", ip: clientIp, detail: "Rate limit exceeded" });
+            return c.html(getLoginPage(`Too many login attempts. Retry in ${rate.retryAfterSec}s.`), 429);
+        }
+
         const body = await c.req.parseBody();
-        if (body.password === config.adminPassword) {
-            setCookie(c, "admin_session", "authenticated", {
+        const username = String(body.username || "admin").trim();
+        const password = String(body.password || "");
+        const authedUser = userStore.authenticate(username, password);
+        if (authedUser && canAccessControlPlane(authedUser.role, authedUser.active)) {
+            loginRateLimiter.reset(clientIp);
+            const created = sessionStore.create(authedUser.username);
+            const isHttps = (c.req.header("x-forwarded-proto") || "").includes("https");
+            setCookie(c, "admin_session", created.id, {
                 httpOnly: true,
-                maxAge: 86400, // 24 hours
+                sameSite: "Lax",
+                secure: isHttps,
+                maxAge: 86400,
                 path: "/",
             });
-            return c.redirect("/admin/overview");
+            auditLogger.record({ actor: authedUser.username, action: "auth.login", resource: "/admin/login", status: "success", ip: clientIp });
+            return c.redirect("/admin");
         }
-        const host = c.req.header("host") || `localhost:${config.port}`;
-        return c.html(renderLoginPage("Invalid password", host), 401);
+
+        loginRateLimiter.recordFailure(clientIp);
+        auditLogger.record({ actor: username || "anonymous", action: "auth.login", resource: "/admin/login", status: "denied", ip: clientIp });
+        return c.html(getLoginPage("Invalid username or password"), 401);
     }
 
-    // Show login page
-    if (!sessionToken) {
-        const host = c.req.header("host") || `localhost:${config.port}`;
-        return c.html(renderLoginPage(undefined, host));
+    // 4. Reject unauthenticated requests
+    const accept = c.req.header("accept") || "";
+    if (c.req.path.startsWith("/admin/api/") || accept.includes("application/json")) {
+        return c.json<ApiResponse>({ success: false, error: "Unauthorized" }, 401);
     }
-
-    await next();
+    return c.html(getLoginPage(), 401);
 }
 
 // ============================================================================
 // HONO APP
 // ============================================================================
 
-const app = new Hono<{ Variables: { subdomain: string; hostname: string } }>();
+const app = new Hono();
 
 // Apply subdomain router globally
 app.use("*", subdomainRouter);
+// Preview is a separate origin, never the admin origin or a production route.
+// Preview UUID is a capability URL; enable only on the private network.
+app.use("*", async(c,next)=>{
+ const host=(c.req.header("host")||"").toLowerCase().replace(/:\d+$/,"");
+ const suffix="."+config.domain.toLowerCase();
+ if(!host.startsWith("preview-")||!host.endsWith(suffix))return next();
+ if(Deno.env.get("V8BOX_ENABLE_PREVIEWS")!=="true")return c.notFound();
+ const id=host.slice(8,-suffix.length);
+ if(!/^[a-f0-9-]{36}$/.test(id)||!["GET","HEAD","POST"].includes(c.req.method))return c.notFound();
+ try{
+   const {record,content}=deploymentStore.readArtifact(id);
+   if(record.environment!=="preview"||record.status!=="active")return c.notFound();
+   const kind=record.targetType==="worker"?"workers":"pages";
+   const name=record.targetName.replace(/\.ts$/,"");
+   if(!owns(projectStore,record.projectId,kind,name))return c.notFound();
+   let response:Response;
+   if(record.targetType==="worker")response=await executeWorker(name,c.req.raw,undefined,{source:new TextDecoder().decode(content),projectId:record.projectId});
+   else {
+     if(!["GET","HEAD"].includes(c.req.method))return c.notFound();
+     if(previewActive>=4)return c.text("Preview busy",503);
+     previewActive++;
+     const dir=await Deno.makeTempDir();
+     try{await installPages(dir+"/site",content);response=serveStaticPage(dir+"/site",c.req.path,c.req.raw,getMimeType);}
+     finally{await Deno.remove(dir,{recursive:true});previewActive--;}
+   }
+   const headers=new Headers(response.headers);headers.delete("set-cookie");headers.set("Cache-Control","no-store");headers.set("Referrer-Policy","no-referrer");headers.set("X-Robots-Tag","noindex, nofollow");headers.set("X-Content-Type-Options","nosniff");
+   return new Response(response.body,{status:response.status,headers});
+ }catch{return c.notFound();}
+});
 
 // ============================================================================
 // ADMIN ROUTES
 // ============================================================================
 
-app.get("/", (c) => c.redirect("/admin/overview"));
-app.get("/admin/login", (c) => {
-    const host = c.req.header("host") || `localhost:${config.port}`;
-    return c.html(renderLoginPage(undefined, host));
+// Explicit custom hosts are dispatched before normal /, /health or admin routes.
+app.use("*",async(c,next)=>{
+ const host=(c.req.header("host")||"").toLowerCase().replace(/:\d+$/,"");
+ if(isAllowedAdminHost(host,config.domain)||host===`api.${config.domain}`)return next();
+ const custom=routeRegistry.list().some(r=>r.hostname.toLowerCase()===host);
+ if(!custom)return next();
+ const route=routeRegistry.resolve(host,c.req.path);
+ if(!route)return c.notFound();
+ if(route.targetType==="worker"){
+   const name=route.targetName.replace(/\.ts$/,""), binding=bindingRegistry.getWorkerBindings(name);
+   if(["query","upload"].includes(name)||binding?.runtime!=="workerd"||binding.projectId!==route.projectId)return c.notFound();
+   return executeWorker(name,c.req.raw);
+ }
+ if(route.targetType==="pages"&&["GET","HEAD"].includes(c.req.method)&&owns(projectStore,route.projectId,"pages",route.targetName))return serveProjectFile(c,route.targetName,c.req.path);
+ return c.notFound();
 });
-app.post("/admin/login", adminAuth, (c) => c.redirect("/admin/overview"));
+app.get("/health", (c) => c.json({ status: "ok" }));
+app.get("/ready", async (c) => {
+    const checks = await Promise.allSettled([
+        db.execute("SELECT 1"), cache.ping(), s3.send(new ListBucketsCommand({})),
+    ]);
+    const ready = checks.every(r => r.status === "fulfilled");
+    return c.json({ status: ready ? "ready" : "unavailable", profile: liteMode ? "lite" : "standard" }, ready ? 200 : 503);
+});
+app.get("/", (c) => isLocalhostMode ? c.redirect("/admin") : c.notFound());
+app.get("/admin/login", (c) => isAllowedAdminHost(c.req.header("host") || "", config.domain) ? c.html(getLoginPage()) : c.notFound());
+app.post("/admin/login", adminAuth, (c) => c.redirect("/admin"));
 
-app.get("/admin/logout", (c) => {
+app.get("/admin/logout", adminAuth, (c) => {
+    const sessionToken = getCookie(c, "admin_session");
+    sessionStore.revoke(sessionToken);
     deleteCookie(c, "admin_session");
+    auditLogger.record({ actor: "admin", action: "auth.logout", resource: "/admin/logout", status: "success" });
     return c.redirect("/admin/login");
 });
 
-// Admin Dashboard Overview
-app.get("/admin/overview", adminAuth, async (c) => {
-    const subdomain = c.get("subdomain");
-    if (!isLocalhostMode && subdomain !== "admin") {
-        return c.text("Access admin via admin.domain.tld", 400);
-    }
+// ============================================================================
+// M01 & M02 API ROUTES (API Tokens, Audit Logs, Projects)
+// ============================================================================
 
-    let workersCount = 0;
-    try {
-        await ensureDir("./functions");
-        const entries = await fsp.readdir("./functions", { withFileTypes: true });
-        workersCount = entries.filter((e) => e.isFile() && e.name.endsWith(".ts")).length;
-    } catch {}
-
-    let pagesCount = 0;
-    try {
-        await ensureDir("./storage/pages");
-        const entries = await fsp.readdir("./storage/pages", { withFileTypes: true });
-        pagesCount = entries.filter((e) => e.isDirectory()).length;
-    } catch {}
-
-    let dbCount = 0;
-    try {
-        const dbs = await listDatabaseNames();
-        dbCount = dbs.length;
-    } catch {}
-
-    let s3BucketCount = 0;
-    try {
-        const buckets = await listAllBuckets();
-        s3BucketCount = buckets.length;
-    } catch {}
-
-    const allLogs = await getAllExecutionLogs();
-
-    return c.html(renderOverviewPage(
-        { workersCount, pagesCount, dbCount, s3BucketCount },
-        {
-            runtime: "Node.js v" + process.versions.node + " (V8 runtime)",
-            database: "LibSQL / SQLite (file:./v8box.db)",
-            valkey: config.valkeyUrl,
-            s3: config.s3Endpoint,
-        },
-        allLogs.slice(0, 10),
-        {
-            currentPath: "/admin/overview",
-            pageTitle: "Platform Overview",
-            pageDescription: "Real-time status of compute, databases, storage, and serverless runtime.",
-            breadcrumbs: [{ label: "Overview" }, { label: "Dashboard" }],
-        }
-    ));
+app.get("/admin/api/tokens", adminAuth, (c) => {
+    return c.json<ApiResponse>({ success: true, data: { tokens: apiTokenStore.list() } });
 });
 
-// Admin Workers List
-async function handleWorkersList(c: Context) {
+app.post("/admin/api/tokens", adminAuth, async (c) => {
+    const payload = await parseRequestPayload(c);
+    const name = String(payload.name || "").trim();
+    const scopes = Array.isArray(payload.scopes) ? payload.scopes.map(String) : ["admin:*"];
+    const projectId = payload.projectId ? String(payload.projectId) : undefined;
+    if (projectId && !projectStore.get(projectId)) return c.json<ApiResponse>({ success: false, error: "Project not found" }, 404);
+    const ttlDays = payload.ttlDays ? Number(payload.ttlDays) : undefined;
+    if (!name) return c.json<ApiResponse>({ success: false, error: "Token name is required" }, 400);
+    const { record, plaintextToken } = apiTokenStore.create({ name, scopes, projectId, ttlDays });
+    auditLogger.record({ actor: String(c.get("actor") || "admin"), action: "token.create", resource: record.id, status: "success" });
+    return c.json<ApiResponse>({ success: true, data: { id: record.id, prefix: record.prefix, token: plaintextToken, scopes: record.scopes } });
+});
+
+app.delete("/admin/api/tokens/:id", adminAuth, (c) => {
+    const id = c.req.param("id");
+    const ok = apiTokenStore.revoke(id);
+    if (!ok) return c.json<ApiResponse>({ success: false, error: "Token not found" }, 404);
+    auditLogger.record({ actor: String(c.get("actor") || "admin"), action: "token.revoke", resource: id, status: "success" });
+    return c.json<ApiResponse>({ success: true });
+});
+
+app.get("/admin/api/audit", adminAuth, (c) => {
+    const limit = Math.min(Math.max(Number(c.req.query("limit") || "50"), 1), 500);
+    return c.json<ApiResponse>({ success: true, data: { events: auditLogger.recent(limit) } });
+});
+
+app.get("/admin/api/projects", adminAuth, (c) => {
+    return c.json<ApiResponse>({ success: true, data: { projects: projectStore.list() } });
+});
+
+app.post("/admin/api/projects", adminAuth, async (c) => {
+    try {
+        const payload = await parseRequestPayload(c);
+        const project = projectStore.create({
+            name: String(payload.name || ""),
+            slug: payload.slug ? String(payload.slug) : undefined,
+            description: payload.description ? String(payload.description) : undefined,
+        });
+        auditLogger.record({ actor: String(c.get("actor") || "admin"), action: "project.create", resource: project.slug, status: "success" });
+        return c.json<ApiResponse>({ success: true, data: { project } }, 201);
+    } catch (error) {
+        return c.json<ApiResponse>({ success: false, error: String(error) }, 400);
+    }
+});
+
+app.get("/admin/api/projects/:id", adminAuth, (c) => {
+    const project = projectStore.get(c.req.param("id"));
+    if (!project) return c.json<ApiResponse>({ success: false, error: "Project not found" }, 404);
+    return c.json<ApiResponse>({ success: true, data: { project } });
+});
+
+app.put("/admin/api/projects/:id", adminAuth, async (c) => {
+    try {
+        const payload = await parseRequestPayload(c);
+        const project = projectStore.update(c.req.param("id"), payload as Record<string, unknown>);
+        auditLogger.record({ actor: String(c.get("actor") || "admin"), action: "project.update", resource: project.slug, status: "success" });
+        return c.json<ApiResponse>({ success: true, data: { project } });
+    } catch (error) {
+        return c.json<ApiResponse>({ success: false, error: String(error) }, 400);
+    }
+});
+
+app.delete("/admin/api/projects/:id", adminAuth, (c) => {
+    const id = c.req.param("id");
+    const ok = projectStore.delete(id);
+    if (!ok) return c.json<ApiResponse>({ success: false, error: "Project not found" }, 404);
+    auditLogger.record({ actor: String(c.get("actor") || "admin"), action: "project.delete", resource: id, status: "success" });
+    return c.json<ApiResponse>({ success: true });
+});
+
+app.post("/admin/api/projects/:id/resources", adminAuth, async (c) => {
+    try {
+        const payload = await parseRequestPayload(c);
+        const kind = String(payload.kind || "") as ResourceKind;
+        const name = String(payload.name || "").trim();
+        if(!["workers","pages","databases","buckets","kvNamespaces","queues","durableObjects","domains"].includes(kind)||!name||name.length>253)throw Error("Invalid resource");
+        const project = projectStore.assignResource(c.req.param("id"), kind, name);
+        auditLogger.record({ actor: String(c.get("actor") || "admin"), action: "project.assign_resource", resource: `${project.slug}:${kind}:${name}`, status: "success" });
+        return c.json<ApiResponse>({ success: true, data: { project } });
+    } catch (error) {
+        return c.json<ApiResponse>({ success: false, error: String(error) }, 400);
+    }
+});
+
+// Admin Dashboard Home - Infrastructure Overview
+app.get("/admin", adminAuth, async (c) => {
     const subdomain = c.get("subdomain");
+    const hostname = c.get("hostname") || "";
     if (!isLocalhostMode && subdomain !== "admin") {
         return c.text("Access admin via admin.domain.tld", 400);
     }
 
-    const workers: { name: string; size: number }[] = [];
+    const workers: WorkerListItem[] = [];
+    const recentLogs: { worker: string; line: string }[] = [];
     try {
         await ensureDir("./functions");
-        const entries = await fsp.readdir("./functions", { withFileTypes: true });
-        for (const entry of entries) {
-            if (entry.isFile() && entry.name.endsWith(".ts")) {
-                const stat = await fsp.stat(`./functions/${entry.name}`);
+        for await (const entry of Deno.readDir("./functions")) {
+            if (entry.isFile && entry.name.endsWith(".ts")) {
+                const stat = await Deno.stat(`./functions/${entry.name}`);
                 workers.push({
                     name: entry.name,
                     size: stat.size,
+                    modified: stat.mtime ? stat.mtime.toISOString().slice(0, 16).replace("T", " ") : undefined,
                 });
+                const funcName = entry.name.replace(/\.ts$/, "");
+                const lines = await readLastLogs(funcName, 3);
+                for (const line of lines) {
+                    recentLogs.push({ worker: funcName, line });
+                }
             }
         }
     } catch {
         // Directory doesn't exist or empty
     }
 
-    return c.html(renderWorkersListPage(workers, {
-        currentPath: "/admin",
-        pageTitle: "Workers Compute",
-        pageDescription: "Build and deploy serverless TypeScript functions with sub-millisecond execution.",
-        breadcrumbs: [{ label: "Compute" }, { label: "Workers" }],
+    let pagesCount = 0;
+    try {
+        await ensureDir("./storage/pages");
+        for await (const entry of Deno.readDir("./storage/pages")) {
+            if (entry.isDirectory) pagesCount++;
+        }
+    } catch {
+        // Directory doesn't exist
+    }
+
+    let databasesCount: number | null = null;
+    try {
+        const dbs = await listDatabaseNames();
+        databasesCount = dbs.length;
+    } catch {
+        databasesCount = null;
+    }
+
+    let bucketsCount: number | null = null;
+    try {
+        const buckets = await listAllBuckets();
+        bucketsCount = buckets.length;
+    } catch {
+        bucketsCount = null;
+    }
+
+    const dashboardServices = [
+        { name: "Worker Runtime", engine: "Deno V8", endpoint: getWorkerBaseUrl(), status: "Connected" as const },
+        { name: "SQL Database", engine: liteMode ? "SQLite (Lite)" : "LibSQL", endpoint: liteMode ? "Local SQLite" : config.libsqlUrl, status: databasesCount !== null ? "Connected" as const : "Not Connected" as const },
+        { name: "Object Storage", engine: liteMode ? "Local filesystem (Lite)" : "SeaweedFS S3", endpoint: liteMode ? "Local buckets" : config.s3Endpoint, status: bucketsCount !== null ? "Connected" as const : "Not Connected" as const },
+        { name: "Cache", engine: liteMode ? "SQLite (Lite)" : "Valkey", endpoint: liteMode ? "Local SQLite" : config.valkeyUrl, status: "Configured" as const },
+        { name: "Gateway", engine: isLocalhostMode ? "Direct Localhost" : "Caddy Reverse Proxy", endpoint: isLocalhostMode ? `http://localhost:${config.port}` : `https://${config.domain}`, status: "Configured" as const },
+    ];
+
+    return c.html(renderDashboardOverviewPage({
+        workers,
+        pagesCount,
+        databasesCount,
+        bucketsCount,
+        recentLogs: recentLogs.slice(-12),
+        services: dashboardServices,
+        workerBaseUrl: getWorkerBaseUrl(),
+        hostname,
     }));
+});
+
+// Workers List Page
+app.get("/admin/workers", adminAuth, async (c) => {
+    const hostname = c.get("hostname") || "";
+    const workers: WorkerListItem[] = [];
+    try {
+        await ensureDir("./functions");
+        for await (const entry of Deno.readDir("./functions")) {
+            if (entry.isFile && entry.name.endsWith(".ts")) {
+                const stat = await Deno.stat(`./functions/${entry.name}`);
+                workers.push({
+                    name: entry.name,
+                    size: stat.size,
+                    modified: stat.mtime ? stat.mtime.toISOString().slice(0, 16).replace("T", " ") : undefined,
+                });
+            }
+        }
+    } catch {
+        // Directory doesn't exist or empty
+    }
+    return c.html(renderWorkersListPage(workers, getWorkerBaseUrl(), hostname));
+});
+
+// Service Catalog (Read-only)
+app.get("/admin/catalog", adminAuth, (c) => {
+    return c.html(renderServiceCatalogPage(c.get("hostname") || ""));
+});
+
+// Cloudflare Integration & Workerd Runtime UI
+app.get("/admin/cloudflare", adminAuth, async (c) => {
+    const health = await workerdManager.health();
+    return c.html(renderCloudflareIntegrationPage(c.get("hostname") || "", cfManager.getSafeConfig(), health.status));
+});
+
+app.get("/admin/users", adminAuth, (c) => c.html(renderUsersPage(userStore.list(), c.get("hostname") || "")));
+
+app.post("/admin/api/users", adminAuth, async (c) => {
+    try {
+        const p = await parseRequestPayload(c);
+        const user = userStore.create({
+            username: String(p.username || ""),
+            password: String(p.password || ""),
+            role: (String(p.role || "developer") as UserRole),
+            workspaceId: p.workspaceId ? String(p.workspaceId) : "default",
+        });
+        auditLogger.record({ actor: String(c.get("actor") || "admin"), action: "user.create", resource: user.username, status: "success" });
+        return c.json<ApiResponse>({ success: true, data: { user } }, 201);
+    } catch (e) {
+        return c.json<ApiResponse>({ success: false, error: String(e) }, 400);
+    }
+});
+
+app.delete("/admin/api/users/:id", adminAuth, (c) => {
+    const ok = userStore.delete(c.req.param("id"));
+    if (!ok) return c.json<ApiResponse>({ success: false, error: "Cannot delete user" }, 400);
+    return c.json<ApiResponse>({ success: true });
+});
+
+app.get("/admin/api/workers/:name/runtime", adminAuth, (c) => {
+    const name = c.req.param("name").replace(/\.ts$/, "");
+    if (!isValidName(name)) return c.json({ success: false, error: "Invalid name" }, 400);
+    return c.json({ success: true, data: bindingRegistry.getWorkerBindings(name) || {
+        workerName: name, projectId: "default", runtime: "legacy-deno", compatibilityDate: "2026-01-01", bindings: [], enabled: true, allowEgress: false,
+    } });
+});
+app.put("/admin/api/workers/:name/runtime", adminAuth, async (c) => {
+    try {
+        const name = c.req.param("name").replace(/\.ts$/, "");
+        if (!isValidName(name) || !await exists(`./functions/${name}.ts`)) return c.json({ success: false, error: "Worker not found" }, 404);
+        const p = await c.req.json();
+        if (!["workerd", "legacy-deno"].includes(p.runtime)) return c.json({ success: false, error: "Invalid runtime" }, 400);
+        const projectId = String(p.projectId || "default");
+        if (!owns(projectStore,projectId,"workers",name))
+            return c.json({ success: false, error: "Worker is not assigned to this project" }, 403);
+        const bindings = Array.isArray(p.bindings) ? p.bindings : [];
+        if (bindings.length>32 || bindings.some((b: any) => !b || typeof b.name!=="string" || b.name==="__V8BOX_BRIDGE" || !["ENV","SECRETS","DB","R2_BUCKET","KV_NAMESPACE","QUEUE","DURABLE_OBJECT"].includes(b.type) || typeof b.target !== "string"))
+            return c.json({ success: false, error: "Invalid or unsupported binding" }, 400);
+        for(const b of bindings) if(Object.hasOwn(dataKinds,b.type)) {
+          checkData(projectId,b);
+          if(b.type==="DURABLE_OBJECT"&&bindingRegistry.list().some(r=>r.workerName!==name&&r.bindings.some(x=>x.type==="DURABLE_OBJECT"&&x.target===b.target)))throw Error("Actor namespace already assigned");
+        }
+        if(new Set(bindings.filter((b:any)=>b.type==="DURABLE_OBJECT").map((b:any)=>b.target)).size!==bindings.filter((b:any)=>b.type==="DURABLE_OBJECT").length)throw Error("Duplicate actor namespace");
+        const queueConsumers = p.queueConsumers ?? bindingRegistry.getWorkerBindings(name)?.queueConsumers ?? [];
+        if(!Array.isArray(queueConsumers)||queueConsumers.length>8||queueConsumers.some((q:any)=>typeof q!=="string"))throw Error("Invalid queue consumers");
+        for(const q of queueConsumers){checkData(projectId,{name:"QUEUE",type:"QUEUE",target:q});if(bindingRegistry.list().some(r=>r.workerName!==name&&r.enabled&&r.queueConsumers?.includes(q)))throw Error("Queue already has a consumer");}
+        if(queueConsumers.length&&p.runtime!=="workerd")throw Error("Queue consumers require Workerd");
+        const previewBindings=p.previewBindings??bindingRegistry.getWorkerBindings(name)?.previewBindings??[];
+        if(!Array.isArray(previewBindings)||previewBindings.length>32||previewBindings.some((b:any)=>!b||!["ENV","SECRETS"].includes(b.type)||typeof b.name!=="string"||! /^[A-Z_][A-Z0-9_]*$/i.test(b.name)||b.name==="__V8BOX_BRIDGE"||typeof b.target!=="string")||new Set(previewBindings.map((b:any)=>b.name)).size!==previewBindings.length)throw Error("Invalid development bindings");
+        const rec = bindingRegistry.setWorkerBindings({
+            workerName: name, projectId, runtime: p.runtime, compatibilityDate: String(p.compatibilityDate || "2026-01-01"),
+            enabled: p.enabled !== false, allowEgress: p.allowEgress === true, allowWebSocket:p.allowWebSocket===true, bindings, queueConsumers, cronMode:p.cronMode==="scheduled"?"scheduled":"http", previewBindings, routes: [],
+        });
+        return c.json({ success: true, data: rec });
+    } catch (e) { return c.json({ success: false, error: String(e) }, 400); }
+});
+app.get("/admin/api/workerd/health", adminAuth, async (c) => {
+    return c.json<ApiResponse>({ success: true, data: await workerdManager.health() });
+});
+
+app.post("/admin/api/cloudflare/config", adminAuth, async (c) => {
+    const p = await parseRequestPayload(c);
+    if (!["standalone-local","local-with-cloudflare","cloudflare-native"].includes(String(p.mode || "standalone-local"))) return c.json({success:false,error:"Invalid deployment mode"},400);
+    const updated = cfManager.configure({
+        enabled: Boolean(p.enabled),
+        mode: (String(p.mode || "standalone-local") as DeploymentMode),
+        accountId: p.accountId ? String(p.accountId) : undefined,
+        zoneId: p.zoneId ? String(p.zoneId) : undefined,
+    });
+    return c.json<ApiResponse>({ success: true, data: updated });
+});
+
+app.post("/admin/api/cloudflare/verify", adminAuth, async (c) => {
+    const p = await parseRequestPayload(c);
+    const res = await cfManager.verifyToken(String(p.token || ""));
+    if (!res.ok) return c.json<ApiResponse>({ success: false, error: "Cloudflare token verification failed" }, 400);
+    if (p.persist === true) {
+        if (!Deno.env.get("V8BOX_MASTER_KEY")) return c.json({ success: false, error: "Set V8BOX_MASTER_KEY before storing integration credentials" }, 400);
+        secretStore.put("__cloudflare", "production", "API_TOKEN", String(p.token));
+        cfManager.configure({ ...cfManager.getSafeConfig(), hasToken: true });
+    }
+    return c.json<ApiResponse>({ success: true, data: { status: res.status, persisted: p.persist === true } });
+});
+
+app.get("/admin/api/cloudflare/inventory/:resource", adminAuth, async (c) => {
+    try {
+        const resource = c.req.param("resource") as "accounts"|"zones"|"dns";
+        const token = secretStore.decryptForRuntime("__cloudflare", "production", "API_TOKEN");
+        if (!token) return c.json({ success:false,error:"Verify and save a scoped token first" },400);
+        return c.json({ success:true,data:await cfManager.readInventory(resource,token) });
+    } catch(e) { return c.json({ success:false,error:String(e) }, 400); }
+});
+// M18 Interactive APIs
+app.post("/admin/api/workflows", adminAuth, async (c) => {
+    const p = await parseRequestPayload(c);
+    const run = await workflowEngine.execute(String(p.name || "workflow"), [
+        { name: "init", run: () => ({ ok: true }) },
+        { name: "complete", run: () => ({ timestamp: new Date().toISOString() }) },
+    ]);
+    return c.json<ApiResponse>({ success: true, data: { run } }, 201);
+});
+
+app.post("/admin/api/containers", adminAuth, async (c) => {
+    const p = await parseRequestPayload(c);
+    const rec = containerRegistry.register(
+        String(p.name || ""),
+        String(p.image || ""),
+        Number(p.port || 8080),
+        {
+            sourceType: p.sourceType === "git" ? "git" : "image",
+            gitUrl: p.gitUrl ? String(p.gitUrl) : undefined,
+            branch: p.branch ? String(p.branch) : "main",
+            buildCommand: p.buildCommand ? String(p.buildCommand) : undefined,
+            startCommand: p.startCommand ? String(p.startCommand) : undefined,
+            envVars: p.envVars ? String(p.envVars) : undefined,
+        },
+    );
+    return c.json<ApiResponse>({ success: true, data: { container: rec } }, 201);
+});
+
+app.get("/admin/api/containers/ssh-key", adminAuth, async (c) => {
+    const pubPath = "./storage/ssh/id_ed25519.pub";
+    if (!await exists(pubPath)) {
+        return c.json<ApiResponse>({ success: true, data: { exists: false, publicKey: "" } });
+    }
+    const publicKey = (await Deno.readTextFile(pubPath)).trim();
+    return c.json<ApiResponse>({ success: true, data: { exists: true, publicKey } });
+});
+
+app.post("/admin/api/containers/ssh-key", adminAuth, async (c) => {
+    await ensureDir("./storage/ssh");
+    const privPath = "./storage/ssh/id_ed25519";
+    const pubPath = "./storage/ssh/id_ed25519.pub";
+    if (!await exists(privPath)) {
+        const cmd = new Deno.Command("ssh-keygen", {
+            args: ["-t", "ed25519", "-C", "v8box-deploy", "-f", privPath, "-N", ""],
+        });
+        const { code, stderr } = await cmd.output();
+        if (code !== 0) {
+            return c.json<ApiResponse>({ success: false, error: new TextDecoder().decode(stderr) }, 500);
+        }
+        await Deno.chmod(privPath, 0o600);
+    }
+    const publicKey = (await Deno.readTextFile(pubPath)).trim();
+    return c.json<ApiResponse>({ success: true, data: { exists: true, publicKey } });
+});
+
+app.post("/admin/api/containers/:id/deploy", adminAuth, async (c) => {
+    const id = c.req.param("id");
+    const rec = containerRegistry.get(id);
+    if (!rec) return c.json<ApiResponse>({ success: false, error: "Container not found" }, 404);
+
+    if (rec.sourceType === "git" && rec.gitUrl) {
+        const safeDir = rec.name.replace(/[^a-zA-Z0-9_-]/g, "_");
+        const repoDir = `./storage/containers/${safeDir}`;
+        const branch = rec.branch || "main";
+        await ensureDir(repoDir);
+
+        // Try native git first (with SSH Deploy Key if present); fallback to GitHub archive ZIP
+        try {
+            const isCloned = await exists(`${repoDir}/.git`);
+            const sshKeyPath = "./storage/ssh/id_ed25519";
+            const env: Record<string, string> = {};
+            if (await exists(sshKeyPath)) {
+                env["GIT_SSH_COMMAND"] = `ssh -i ${sshKeyPath} -o StrictHostKeyChecking=accept-new -o BatchMode=yes`;
+            }
+            const cmd = isCloned
+                ? new Deno.Command("git", { args: ["-C", repoDir, "pull", "origin", branch], env })
+                : new Deno.Command("git", { args: ["clone", "--depth", "1", "-b", branch, rec.gitUrl, repoDir], env });
+            const { code, stdout, stderr } = await cmd.output();
+            const log = (new TextDecoder().decode(stdout) + "\n" + new TextDecoder().decode(stderr)).trim();
+            if (code === 0) {
+                const updated = containerRegistry.update(id, { status: "registered", lastDeployAt: new Date().toISOString(), lastLog: (log || "Git source prepared") + "\nSource prepared only; container runtime not configured." });
+                return c.json<ApiResponse>({ success: true, data: { container: updated } });
+            }
+            throw new Error(log || `git exited with code ${code}`);
+        } catch (gitErr) {
+            // Fallback: fetch ZIP archive directly (works in minimal Deno Alpine without git binary)
+            const ghMatch = rec.gitUrl.replace(/\.git$/, "").match(/^https?:\/\/github\.com\/([^/]+)\/([^/]+)$/);
+            if (ghMatch) {
+                try {
+                    const zipUrl = `https://github.com/${ghMatch[1]}/${ghMatch[2]}/archive/refs/heads/${encodeURIComponent(branch)}.zip`;
+                    const resp = await fetch(zipUrl);
+                    if (!resp.ok) throw new Error(`Archive fetch HTTP ${resp.status}`);
+                    const buf = await resp.arrayBuffer();
+                    const zip = new JSZip();
+                    await zip.loadAsync(buf);
+                    let extracted = 0;
+                    for (const [filename, entry] of Object.entries(zip.files)) {
+                        if (entry.dir) continue;
+                        const stripped = filename.split("/").slice(1).join("/");
+                        if (!stripped) continue;
+                        const outPath = join(repoDir, stripped);
+                        await ensureDir(join(repoDir, ...stripped.split("/").slice(0, -1)));
+                        await Deno.writeFile(outPath, await entry.async("uint8array"));
+                        extracted++;
+                    }
+                    const updated = containerRegistry.update(id, {
+                        status: "registered",
+                        lastDeployAt: new Date().toISOString(),
+                        lastLog: `Fetched ${zipUrl} and extracted ${extracted} files to ${repoDir}; container runtime not configured`,
+                    });
+                    return c.json<ApiResponse>({ success: true, data: { container: updated } });
+                } catch (zipErr) {
+                    const msg = `Git unavailable (${String(gitErr)}); Archive fallback failed: ${String(zipErr)}`;
+                    const updated = containerRegistry.update(id, { status: "failed", lastDeployAt: new Date().toISOString(), lastLog: msg });
+                    return c.json<ApiResponse>({ success: false, error: msg, data: { container: updated } }, 500);
+                }
+            }
+            const updated = containerRegistry.update(id, { status: "failed", lastDeployAt: new Date().toISOString(), lastLog: String(gitErr) });
+            return c.json<ApiResponse>({ success: false, error: String(gitErr), data: { container: updated } }, 500);
+        }
+    }
+
+    const updated = containerRegistry.update(id, {
+        status: "registered",
+        lastLog: "Container runner not configured; no image started.",
+    });
+    return c.json<ApiResponse>({ success: false, error: "Container runner not configured", data: { container: updated } }, 503);
+});
+
+app.put("/admin/api/containers/:id", adminAuth, async (c) => {
+    try {
+        const p = await parseRequestPayload(c);
+        const rec = containerRegistry.update(c.req.param("id"), p as Record<string, unknown>);
+        return c.json<ApiResponse>({ success: true, data: { container: rec } });
+    } catch (e) { return c.json<ApiResponse>({ success: false, error: String(e) }, 400); }
+});
+
+app.delete("/admin/api/containers/:id", adminAuth, (c) => {
+    const ok = containerRegistry.delete(c.req.param("id"));
+    if (!ok) return c.json<ApiResponse>({ success: false, error: "Container not found" }, 404);
+    return c.json<ApiResponse>({ success: true });
+});
+
+app.post("/admin/api/vector", adminAuth, async (c) => {
+    const p = await parseRequestPayload(c);
+    if (!Array.isArray(p.values)) return c.json<ApiResponse>({ success: false, error: "values must be number[]" }, 400);
+    vectorStore.upsert(String(p.namespace || "default"), String(p.id || ""), p.values.map(Number));
+    return c.json<ApiResponse>({ success: true }, 201);
+});
+
+app.delete("/admin/api/vector/:ns", adminAuth, (c) => {
+    const ok = vectorStore.deleteNamespace(c.req.param("ns"));
+    if (!ok) return c.json<ApiResponse>({ success: false, error: "Namespace not found" }, 404);
+    return c.json<ApiResponse>({ success: true });
+});
+
+app.post("/admin/api/ai-gateway", adminAuth, async (c) => {
+    const p = await parseRequestPayload(c);
+    const rec = aiGatewayRegistry.addProvider({
+        name: String(p.name || p.provider || "AI Provider"),
+        provider: (String(p.provider || "openai-compatible") as AiProviderKind),
+        endpoint: p.endpoint ? String(p.endpoint) : undefined,
+        defaultModel: p.defaultModel ? String(p.defaultModel) : undefined,
+        accountId: p.accountId ? String(p.accountId) : undefined,
+        apiKey: p.apiKey ? String(p.apiKey) : undefined,
+        enabled: true,
+    });
+    auditLogger.record({ actor: String(c.get("actor") || "admin"), action: "ai_provider.create", resource: `${rec.provider}:${rec.name}`, status: "success" });
+    return c.json<ApiResponse>({ success: true, data: { provider: rec } }, 201);
+});
+
+app.put("/admin/api/ai-gateway/:id", adminAuth, async (c) => {
+    try {
+        const p = await parseRequestPayload(c);
+        const rec = aiGatewayRegistry.updateProvider(c.req.param("id"), p as Record<string, unknown>);
+        return c.json<ApiResponse>({ success: true, data: { provider: rec } });
+    } catch (e) { return c.json<ApiResponse>({ success: false, error: String(e) }, 400); }
+});
+
+app.delete("/admin/api/ai-gateway/:id", adminAuth, (c) => {
+    const ok = aiGatewayRegistry.deleteProvider(c.req.param("id"));
+    if (!ok) return c.json<ApiResponse>({ success: false, error: "Provider not found" }, 404);
+    return c.json<ApiResponse>({ success: true });
+});
+
+app.post("/admin/api/ai-gateway/chat", adminAuth, async (c) => {
+    try {
+        const p = await parseRequestPayload(c);
+        const reqSpec = aiGatewayRegistry.buildUpstreamRequest(
+            String(p.providerId || ""),
+            String(p.prompt || ""),
+            p.model ? String(p.model) : undefined,
+        );
+        const upstream = await fetch(reqSpec.url, {
+            method: "POST",
+            headers: reqSpec.headers,
+            body: JSON.stringify(reqSpec.body),
+        });
+        const data = await upstream.json().catch(() => ({ status: upstream.status }));
+        return c.json<ApiResponse>({ success: upstream.ok, data }, upstream.ok ? 200 : 502);
+    } catch (e) {
+        return c.json<ApiResponse>({ success: false, error: String(e) }, 400);
+    }
+});
+
+app.post("/admin/api/browser", adminAuth, async (c) => {
+    const p = await parseRequestPayload(c);
+    const rec = browserJobRegistry.enqueue(String(p.url || ""), (String(p.action || "screenshot") as "screenshot" | "pdf" | "scrape"));
+    return c.json<ApiResponse>({ success: true, data: { job: rec } }, 201);
+});
+
+app.delete("/admin/api/browser/:id", adminAuth, (c) => {
+    const ok = browserJobRegistry.delete(c.req.param("id"));
+    if (!ok) return c.json<ApiResponse>({ success: false, error: "Job not found" }, 404);
+    return c.json<ApiResponse>({ success: true });
+});
+
+app.post("/admin/api/cron", adminAuth, async (c) => {
+    try {
+        const p = await parseRequestPayload(c);
+        const name = String(p.workerName || "").replace(/\.ts$/, "");
+        if (!isValidName(name) || ["query","upload"].includes(name) || !await exists(`./functions/${name}.ts`)) return c.json({ success: false, error: "Worker unavailable for schedule" }, 400);
+        const rec = cronRegistry.create(name, String(p.expression || ""));
+        return c.json<ApiResponse>({ success: true, data: { schedule: rec } }, 201);
+    } catch (e) { return c.json<ApiResponse>({ success: false, error: String(e) }, 400); }
+});
+
+app.put("/admin/api/cron/:id", adminAuth, async (c) => {
+    try {
+        const p = await parseRequestPayload(c);
+        const rec = cronRegistry.update(c.req.param("id"), p as { expression?: string; enabled?: boolean });
+        return c.json<ApiResponse>({ success: true, data: { schedule: rec } });
+    } catch (e) { return c.json<ApiResponse>({ success: false, error: String(e) }, 400); }
+});
+
+app.delete("/admin/api/cron/:id", adminAuth, (c) => {
+    const ok = cronRegistry.delete(c.req.param("id"));
+    if (!ok) return c.json<ApiResponse>({ success: false, error: "Schedule not found" }, 404);
+    return c.json<ApiResponse>({ success: true });
+});
+
+app.delete("/admin/api/routes/:id", adminAuth, (c) => {
+    const ok = routeRegistry.delete(c.req.param("id"));
+    if (!ok) return c.json<ApiResponse>({ success: false, error: "Route not found" }, 404);
+    return c.json<ApiResponse>({ success: true });
+});
+
+app.delete("/admin/api/secrets/:projectId/:env/:key", adminAuth, (c) => {
+    const ok = secretStore.delete(
+        c.req.param("projectId"),
+        c.req.param("env") as "development" | "staging" | "production",
+        c.req.param("key"),
+    );
+    if (!ok) return c.json<ApiResponse>({ success: false, error: "Secret not found" }, 404);
+    return c.json<ApiResponse>({ success: true });
+});
+
+app.post("/admin/api/routes", adminAuth, async (c) => {
+    try {
+        const p = await parseRequestPayload(c);
+        const projectId=String(p.projectId||"default"), hostname=String(p.hostname||"").toLowerCase(), targetType=String(p.targetType||"worker"), name=String(p.targetName||"").replace(/\.ts$/,"");
+        if(isAllowedAdminHost(hostname,config.domain)||hostname===config.domain||hostname===`api.${config.domain}`||hostname.startsWith("preview-"))throw Error("Reserved hostname");
+        if(!["worker","pages"].includes(targetType)||!isValidName(name)||!owns(projectStore,projectId,targetType==="worker"?"workers":"pages",name))throw Error("Invalid target or project");
+        if(targetType==="worker"&&(!await exists(`./functions/${name}.ts`)||bindingRegistry.getWorkerBindings(name)?.runtime!=="workerd"||["query","upload"].includes(name)))throw Error("Route requires an isolated Worker");
+        if(targetType==="pages"&&!await exists(`./storage/pages/${name}`))throw Error("Pages project missing");
+        const rec = routeRegistry.add({
+            projectId,
+            hostname,
+            pattern: String(p.pattern || "/*"),
+            targetType: (String(p.targetType || "worker") as "worker" | "pages"),
+            targetName: name,
+            tlsMode: (String(p.tlsMode || "local") as "local" | "caddy-auto" | "caddy-internal" | "cloudflare"),
+        });
+        return c.json<ApiResponse>({ success: true, data: { route: rec } }, 201);
+    } catch (e) { return c.json<ApiResponse>({ success: false, error: String(e) }, 400); }
+});
+
+app.post("/admin/api/secrets", adminAuth, async (c) => {
+    try {
+        const p = await parseRequestPayload(c);
+        if(!["development","staging","production"].includes(String(p.environment||"production")))throw Error("Invalid secret environment");
+        const res = secretStore.put(
+            String(p.projectId || "default"),
+            (String(p.environment || "production") as "development" | "staging" | "production"),
+            String(p.key || ""),
+            String(p.value || ""),
+        );
+        auditLogger.record({ actor: String(c.get("actor") || "admin"), action: "secret.put", resource: `${p.projectId}:${res.key}`, status: "success" });
+        return c.json<ApiResponse>({ success: true, data: res }, 201);
+    } catch (e) { return c.json<ApiResponse>({ success: false, error: String(e) }, 400); }
+});
+
+app.get("/admin/api/backups", adminAuth, (c) => c.json({ success: true, data: backupManager.listBackups() }));
+app.post("/admin/api/backups", adminAuth, (c) => {
+    try {
+        const manifest = backupManager.createBackup([
+            { label: "functions", dir: "./functions" },
+            { label: "storage", dir: "./storage", sqliteSnapshot: true, exclude: ["sessions.json", "api-tokens.json", "ssh", "restore-preview", "backups", "workerd"] },
+        ]);
+        auditLogger.record({ actor: String(c.get("actor") || "admin"), action: "backup.create", resource: manifest.id, status: "success" });
+        return c.json({ success: true, data: { manifest, coverage: liteMode ? "local-storage-and-sqlite" : "partial-local-only; remote LibSQL, Valkey and SeaweedFS require independent snapshots", excluded: ["sessions", "API tokens", "SSH key", "master key"] } }, 201);
+    } catch(e) { return c.json({ success: false, error: String(e) }, 500); }
+});
+app.get("/admin/api/backups/:id/verify", adminAuth, (c) => {
+    const result = backupManager.verifyBackup(c.req.param("id"));
+    return c.json({ success: result.ok, data: result }, result.ok ? 200 : 409);
+});
+app.post("/admin/api/backups/:id/restore-preview", adminAuth, (c) => {
+    try {
+        const directory = `./storage/restore-preview/${crypto.randomUUID()}`;
+        const result = backupManager.restoreBackup(c.req.param("id"), directory);
+        return c.json({ success: true, data: { ...result, directory, appliedToLiveData: false } });
+    } catch(e) { return c.json({ success:false,error:String(e) }, 400); }
+});
+
+// Active Platform UI Routes (M02-M17)
+app.get("/admin/projects", adminAuth, (c) => c.html(renderProjectsPage(projectStore.list(), c.get("hostname") || "")));
+app.get("/admin/cron", adminAuth, (c) => c.html(renderCronPage(cronRegistry.list(), c.get("hostname") || "")));
+app.get("/admin/kv", adminAuth, (c) => c.html(renderKvPage(kvStore.listEntries(), c.get("hostname") || "")));
+app.post("/admin/api/kv", adminAuth, async (c) => {
+    try {
+        const p = await parseRequestPayload(c);
+        kvStore.put(String(p.namespace || ""), String(p.key || ""), String(p.value ?? ""), { expirationTtl: p.ttlSec ? Number(p.ttlSec) : undefined });
+        return c.json<ApiResponse>({ success: true }, 201);
+    } catch (e) { return c.json<ApiResponse>({ success: false, error: String(e) }, 400); }
+});
+app.delete("/admin/api/kv/:ns/:key", adminAuth, (c) => {
+    kvStore.delete(c.req.param("ns"), c.req.param("key"));
+    return c.json<ApiResponse>({ success: true });
+});
+
+app.get("/admin/durable-objects", adminAuth, (c) => c.html(renderDurableObjectsPage(doStore.listEntries(), c.get("hostname") || "")));
+app.post("/admin/api/durable-objects", adminAuth, async (c) => {
+    try {
+        const p = await parseRequestPayload(c);
+        await doStore.runSerialized(String(p.namespace || ""), String(p.objectId || ""), () => doStore.put(String(p.namespace || ""), String(p.objectId || ""), String(p.key || ""), String(p.value ?? "")));
+        return c.json<ApiResponse>({ success: true }, 201);
+    } catch (e) { return c.json<ApiResponse>({ success: false, error: String(e) }, 400); }
+});
+app.delete("/admin/api/durable-objects/:ns/:oid/:key", adminAuth, (c) => {
+    doStore.delete(c.req.param("ns"), c.req.param("oid"), c.req.param("key"));
+    return c.json<ApiResponse>({ success: true });
+});
+
+app.get("/admin/queues", adminAuth, (c) => c.html(renderQueuesPage(queueStore.listEntries(), c.get("hostname") || "")));
+app.post("/admin/api/queues", adminAuth, async (c) => {
+    try {
+        const p = await parseRequestPayload(c);
+        const id = queueStore.enqueue(String(p.queue || "default"), p.body ?? "", { maxRetries: p.maxRetries ? Number(p.maxRetries) : undefined, delaySec: p.delaySec ? Number(p.delaySec) : undefined, idempotencyKey: p.idempotencyKey ? String(p.idempotencyKey) : undefined });
+        return c.json<ApiResponse>({ success: true, data: { id } }, 201);
+    } catch (e) { return c.json<ApiResponse>({ success: false, error: String(e) }, 400); }
+});
+app.get("/admin/api/queues", adminAuth, (c) => c.json({ success: true, data: queueStore.listEntries() }));
+app.post("/admin/api/queues/:queue/pull", adminAuth, async (c) => {
+    try {
+        const p = await c.req.json().catch(() => ({}));
+        const leaseMs = Number(p.leaseMs ?? 30000);
+        if (leaseMs < 1000) throw new Error("Minimum lease is 1 second");
+        return c.json({ success: true, data: queueStore.pull(c.req.param("queue"), { batchSize: Number(p.batchSize ?? 10), leaseMs }) });
+    } catch(e) { return c.json({ success: false, error: String(e) }, 400); }
+});
+app.post("/admin/api/queues/:id/ack", adminAuth, async (c) => {
+    try {
+        const p = await c.req.json();
+        if (typeof p.leaseToken !== "string") throw new Error("Lease token required");
+        queueStore.ack(c.req.param("id"), p.leaseToken);
+        return c.json({ success: true });
+    } catch(e) { return c.json({ success: false, error: String(e) }, 409); }
+});
+app.post("/admin/api/queues/:id/nack", adminAuth, async (c) => {
+    try {
+        const p = await c.req.json();
+        if (typeof p.leaseToken !== "string") throw new Error("Lease token required");
+        return c.json({ success: true, data: { status: queueStore.nack(c.req.param("id"), 1000, p.leaseToken) } });
+    } catch(e) { return c.json({ success: false, error: String(e) }, 409); }
+});
+app.delete("/admin/api/queues/:id", adminAuth, (c) => {
+    if (!queueStore.delete(c.req.param("id"))) return c.json({ success: false, error: "Message missing or leased" }, 409);
+    return c.json<ApiResponse>({ success: true });
+});
+app.get("/admin/api/kv", adminAuth, (c) => c.json({ success: true, data: kvStore.listEntries() }));
+app.get("/admin/api/durable-objects", adminAuth, (c) => c.json({ success: true, data: doStore.listEntries() }));
+app.get("/admin/api/routes/caddy-config",adminAuth,c=>{try{return c.text(renderCaddyRoutes(routeRegistry.list()),200,{"Content-Disposition":"attachment; filename=v8box-routes.caddy","Cache-Control":"no-store"});}catch{return c.json({success:false,error:"Invalid route configuration"},400);}});
+app.get("/admin/routes", adminAuth, (c) => c.html(renderRoutesPage(routeRegistry.list(), c.get("hostname") || "")));
+app.get("/admin/tokens", adminAuth, (c) => c.html(renderTokensPage(apiTokenStore.list(), c.get("hostname") || "")));
+app.get("/admin/secrets", adminAuth, (c) => c.html(renderSecretsPage(secretStore.listMasked(), c.get("hostname") || "")));
+app.get("/admin/audit", adminAuth, (c) => c.html(renderAuditPage(auditLogger.recent(50), c.get("hostname") || "")));
+app.get("/admin/observability", adminAuth, (c) => c.html(renderObservabilityPage(telemetryStore.summarize(), telemetryStore.recent(50), c.get("hostname") || "")));
+app.get("/admin/api/deployments", adminAuth, (c) => c.json({success:true,data:deploymentStore.list()}));
+app.get("/admin/deployments", adminAuth, (c) => c.html(renderDeploymentsPage(deploymentStore.list(), c.get("hostname") || "")));
+
+app.post("/admin/api/deployments", adminAuth, async (c) => {
+    try {
+        const p = await parseRequestPayload(c);
+        const targetName = String(p.targetName || "").trim();
+        const targetType = (String(p.targetType || "worker") as "worker" | "pages");
+        const environment = (String(p.environment || "production") as "preview" | "production");
+        if (!["production","preview"].includes(environment)) return c.json({ success: false, error: "Invalid environment" }, 400);
+        const projectId=String(p.projectId||"default");
+        const name=targetName.replace(/\.ts$/,"");
+        if(!owns(projectStore,projectId,targetType==="worker"?"workers":"pages",name))throw Error("Target not assigned to project");
+        let content: string | Uint8Array;
+        if(environment==="preview" && targetType==="worker" && /^[a-zA-Z0-9_-]+\.ts$/.test(targetName) && typeof p.source==="string") {
+            if(Buffer.byteLength(p.source)>1024*1024||bindingRegistry.getWorkerBindings(name)?.runtime!=="workerd")throw Error("Preview requires configured Workerd and source <= 1 MiB");
+            content=p.source;
+        } else if(environment==="preview" && targetType==="pages" && isValidName(targetName) && typeof p.zipBase64==="string"){
+            if(p.zipBase64.length>14*1024*1024)throw Error("Preview ZIP exceeds 10 MiB");
+            content=Buffer.from(p.zipBase64,"base64");
+            const dir=await Deno.makeTempDir();try{await installPages(dir+"/site",content);}finally{await Deno.remove(dir,{recursive:true});}
+        } else if (targetType === "worker" && /^[a-zA-Z0-9_-]+\.ts$/.test(targetName) && await exists(`./functions/${targetName}`))
+            content = await Deno.readTextFile(`./functions/${targetName}`);
+        else if (targetType === "pages" && isValidName(targetName) && await exists(`./storage/pages/${targetName}`))
+            content = await snapshotPages(`./storage/pages/${targetName}`);
+        else return c.json({ success: false, error: "Deployment target not found" }, 404);
+        const dep = deploymentStore.create({
+            projectId,
+            targetType,
+            targetName,
+            content,
+            environment,
+            creator: String(c.get("actor") || "admin"),
+        });
+        return c.json<ApiResponse>({ success: true, data: { deployment: dep, previewHost: environment==="preview"?`preview-${dep.id}.${config.domain}`:undefined } }, 201);
+    } catch (e) { return c.json<ApiResponse>({ success: false, error: String(e) }, 400); }
+});
+
+app.post("/admin/api/deployments/:id/promote", adminAuth, async(c)=>activateDeployment(c,true));
+app.post("/admin/api/deployments/:id/rollback", adminAuth, async(c)=>activateDeployment(c,false));
+async function activateDeployment(c:Context,promote:boolean) {
+    try {
+        const { record, content } = deploymentStore.readArtifact(c.req.param("id"));
+        if(promote!== (record.environment==="preview"))throw Error("Use promotion for preview, rollback for production");
+        if(!owns(projectStore,record.projectId,record.targetType==="worker"?"workers":"pages",record.targetName.replace(/\.ts$/,"")))throw Error("Target not assigned");
+        if (record.targetType === "worker" && /^[a-zA-Z0-9_-]+\.ts$/.test(record.targetName)) {
+            const target = `./functions/${record.targetName}`;
+            const temp = target + "." + crypto.randomUUID() + ".tmp";
+            await Deno.writeFile(temp, content);
+            await Deno.rename(temp, target);
+        } else if (record.targetType === "pages" && isValidName(record.targetName)) {
+            await installPages(`./storage/pages/${record.targetName}`, content);
+        } else return c.json({ success: false, error: "Unsupported deployment target" }, 400);
+        const dep = deploymentStore.rollback(record.id);
+        auditLogger.record({ actor: String(c.get("actor") || "admin"), action: promote?"deployment.promote":"deployment.rollback", resource: `${dep.targetName}:v${dep.version}`, status: "success" });
+        return c.json<ApiResponse>({ success: true, data: { deployment: dep } });
+    } catch (e) { return c.json<ApiResponse>({ success: false, error: String(e) }, 400); }
 }
 
-app.get("/admin", adminAuth, handleWorkersList);
-app.get("/admin/workers", adminAuth, handleWorkersList);
+app.get("/admin/settings", adminAuth, async (c) => {
+    const workerd = await workerdManager.health();
+    return c.html(renderSystemSettingsPage([
+        { category: "Runtime", key: "Domain", value: config.domain },
+        { category: "Runtime", key: "Port", value: String(config.port) },
+        { category: "Runtime", key: "Workerd Status", value: `${workerd.status} (${workerd.binaryPath})` },
+        { category: "Data", key: "LibSQL URL", value: config.libsqlUrl },
+        { category: "Data", key: "Valkey URL", value: config.valkeyUrl },
+        { category: "Data", key: "S3 Endpoint", value: config.s3Endpoint },
+        { category: "Storage", key: "Default S3 Bucket", value: config.s3DefaultBucket },
+        { category: "Security", key: "Auth Mode", value: "Multi-User (scrypt + 256-bit sessions)" },
+    ], c.get("hostname") || ""));
+});
+app.get("/admin/backups", adminAuth, (c) => c.html(renderBackupsPage(backupManager.listBackups(), c.get("hostname") || "")));
+app.get("/admin/workflows", adminAuth, (c) => c.html(renderWorkflowsPage(workflowEngine.list(), c.get("hostname") || "")));
+app.get("/admin/containers", adminAuth, (c) => c.html(renderContainersPage(containerRegistry.list(), c.get("hostname") || "")));
+app.get("/admin/vector", adminAuth, (c) => c.html(renderVectorPage(vectorStore.listNamespaces(), c.get("hostname") || "")));
+app.get("/admin/ai-gateway", adminAuth, (c) => c.html(renderAiGatewayPage(aiGatewayRegistry.list(), c.get("hostname") || "")));
+app.get("/admin/workers-ai", adminAuth, (c) => c.html(renderWorkersAiPage(aiGatewayRegistry.list(), c.get("hostname") || "")));
+app.get("/admin/browser", adminAuth, (c) => c.html(renderBrowserAutomationPage(browserJobRegistry.list(), c.get("hostname") || "")));
+app.get("/metrics", adminAuth, (c) => c.text(telemetryStore.toPrometheusText(), 200, { "Content-Type": "text/plain; version=0.0.4" }));
 
 // Worker Detail - Code Editor + Logs
 app.get("/admin/worker/:name", adminAuth, async (c) => {
@@ -635,19 +1466,14 @@ app.get("/admin/worker/:name", adminAuth, async (c) => {
 
     let code = "";
     if (await exists(filePath)) {
-        code = await fsp.readFile(filePath, "utf-8");
+        code = await Deno.readTextFile(filePath);
     } else {
-        code = `// New worker: ${name}\nexport default async function handler({ db, cache, s3 }: any, params: any) {\n  return { message: "Hello from ${name}" };\n}\n`;
+        code = `// New worker: ${name}\nexport default async function handler({ db, cache, s3 }, params) {\n  return { message: "Hello from ${name}" };\n}\n`;
     }
 
     const logs = await readLastLogs(name.replace(".ts", ""));
 
-    return c.html(renderWorkerEditorPage(name, code, logs, {
-        currentPath: "/admin",
-        pageTitle: `Edit ${name}`,
-        pageDescription: "Edit TypeScript serverless function handler, test invocation, and inspect execution logs.",
-        breadcrumbs: [{ label: "Compute" }, { label: "Workers", href: "/admin" }, { label: name }],
-    }));
+    return c.html(getWorkerEditorPage(name, code, logs));
 });
 
 // Save Worker Code
@@ -662,7 +1488,22 @@ app.post("/admin/worker/:name", adminAuth, async (c) => {
     const code = body.code as string;
 
     await ensureDir("./functions");
-    await fsp.writeFile(`./functions/${name}`, code, "utf-8");
+    if (!name.endsWith(".ts") || typeof code !== "string" || code.length > 1024 * 1024) return c.json({ success: false, error: "Invalid Worker source" }, 400);
+    if (!deploymentStore.getActive("default", name) && await exists(`./functions/${name}`)) {
+        deploymentStore.create({ projectId: "default", targetType: "worker", targetName: name, content: await Deno.readTextFile(`./functions/${name}`) });
+    }
+    const temp = `./functions/${name}.${crypto.randomUUID()}.tmp`;
+    await Deno.writeTextFile(temp, code);
+    await Deno.rename(temp, `./functions/${name}`);
+
+    // M13: Record immutable versioned deployment on Worker save
+    deploymentStore.create({
+        projectId: "default",
+        targetType: "worker",
+        targetName: name,
+        content: code,
+        creator: String(c.get("actor") || "admin"),
+    });
 
     return c.json<ApiResponse>({ success: true });
 });
@@ -676,7 +1517,7 @@ app.delete("/admin/worker/:name", adminAuth, async (c) => {
     }
 
     try {
-        await fsp.rm(`./functions/${name}`, { force: true });
+        await Deno.remove(`./functions/${name}`);
         return c.json<ApiResponse>({ success: true });
     } catch (error) {
         return c.json<ApiResponse>({ success: false, error: String(error) }, 500);
@@ -689,14 +1530,12 @@ app.get("/admin/pages", adminAuth, async (c) => {
 
     try {
         await ensureDir("./storage/pages");
-        const entries = await fsp.readdir("./storage/pages", { withFileTypes: true });
-        for (const entry of entries) {
-            if (entry.isDirectory()) {
+        for await (const entry of Deno.readDir("./storage/pages")) {
+            if (entry.isDirectory) {
                 let fileCount = 0;
-                try {
-                    const subEntries = await fsp.readdir(`./storage/pages/${entry.name}`);
-                    fileCount = subEntries.length;
-                } catch {}
+                for await (const _ of Deno.readDir(`./storage/pages/${entry.name}`)) {
+                    fileCount++;
+                }
                 projects.push({
                     name: entry.name,
                     path: `./storage/pages/${entry.name}`,
@@ -708,47 +1547,31 @@ app.get("/admin/pages", adminAuth, async (c) => {
         // Directory doesn't exist
     }
 
-    return c.html(renderPagesPage(projects, getProjectBaseUrl, {
-        currentPath: "/admin/pages",
-        pageTitle: "Pages Hosting",
-        pageDescription: "Deploy and host static web applications, single-page apps, and HTML/CSS/JS bundles with automatic ZIP decompression.",
-        breadcrumbs: [{ label: "Compute" }, { label: "Pages" }],
-    }));
+    return c.html(getPagesManagerPage(projects));
 });
 
 // Upload & Auto-Unzip Pages
 app.post("/admin/pages/upload", adminAuth, async (c) => {
     const body = await c.req.parseBody();
     const file = body.file as File;
-    const projectName = (body.project_name as string) || file.name.replace(".zip", "");
+    const projectName = (body.project_name as string) || (file instanceof File ? file.name.replace(/\.zip$/i, "") : "");
 
     if (!isValidName(projectName)) {
         return c.json<ApiResponse>({ success: false, error: "Invalid project name" }, 400);
     }
 
     try {
-        // Read ZIP file
-        const arrayBuffer = await file.arrayBuffer();
-        const zip = new JSZip();
-        await zip.loadAsync(arrayBuffer);
-
-        // Extract to project folder
-        const projectPath = `./storage/pages/${projectName}`;
-        await ensureDir(projectPath);
-
-        // Extract all files
-        for (const [filename, zipEntry] of Object.entries(zip.files)) {
-            if (!zipEntry.dir) {
-                const content = await zipEntry.async("uint8array");
-                const filePath = join(projectPath, filename);
-                await ensureDir(path.dirname(filePath));
-                await fsp.writeFile(filePath, content);
-            }
+        if (!(file instanceof File) || file.size > 100 * 1024 * 1024) return c.json({ success: false, error: "Invalid or oversized ZIP" }, 400);
+        const content = new Uint8Array(await file.arrayBuffer());
+        const root = `./storage/pages/${projectName}`;
+        if (await exists(root) && !deploymentStore.getActive("default", projectName)) {
+            deploymentStore.create({ projectId: "default", targetType: "pages", targetName: projectName, content: await snapshotPages(root) });
         }
-
+        await installPages(root, content);
+        deploymentStore.create({ projectId: "default", targetType: "pages", targetName: projectName, content });
         return c.json<ApiResponse>({ success: true, data: { projectName } });
     } catch (error) {
-        return c.json<ApiResponse>({ success: false, error: String(error) }, 500);
+        return c.json<ApiResponse>({ success: false, error: String(error) }, 400);
     }
 });
 
@@ -761,7 +1584,7 @@ app.delete("/admin/pages/:name", adminAuth, async (c) => {
     }
 
     try {
-        await fsp.rm(`./storage/pages/${name}`, { recursive: true, force: true });
+        await Deno.remove(`./storage/pages/${name}`, { recursive: true });
         return c.json<ApiResponse>({ success: true });
     } catch (error) {
         return c.json<ApiResponse>({ success: false, error: String(error) }, 500);
@@ -770,12 +1593,7 @@ app.delete("/admin/pages/:name", adminAuth, async (c) => {
 
 // Database Explorer
 app.get("/admin/database", adminAuth, (c) => {
-    return c.html(renderDatabasePage({
-        currentPath: "/admin/database",
-        pageTitle: "SQL Database Explorer",
-        pageDescription: "Manage LibSQL & SQLite databases, virtual table schemas, rows CRUD, and raw SQL queries.",
-        breadcrumbs: [{ label: "Storage & Databases" }, { label: "SQL Database" }],
-    }));
+    return c.html(getDatabaseExplorerPage());
 });
 
 app.get("/admin/database/databases", adminAuth, async (c) => {
@@ -1043,7 +1861,7 @@ app.post("/admin/database/databases/:database/tables/:table/rows", adminAuth, as
 
       const columnsSql = entries.map(([column]) => quoteIdentifier(column)).join(", ");
       const valuesSql = entries.map(() => "?").join(", ");
-      const args = entries.map(([, value]) => value) as any[];
+      const args = entries.map(([, value]) => value);
 
       result = await targetDb.execute({
         sql: `INSERT INTO ${quoteIdentifier(targetTableName)} (${columnsSql}) VALUES (${valuesSql})`,
@@ -1185,7 +2003,7 @@ app.post("/admin/database/databases/:database/tables/:table/rows/search", adminA
     const sql = `SELECT * FROM ${quoteIdentifier(targetTableName)} WHERE ${where}${orderClause} LIMIT ? OFFSET ?`;
 
     const targetDb = getDatabaseClient();
-    const result = await targetDb.execute({ sql, args: [...whereArgs, limit, offset] as any });
+    const result = await targetDb.execute({ sql, args: [...whereArgs, limit, offset] });
 
     return c.json<ApiResponse>({
       success: true,
@@ -1236,7 +2054,7 @@ app.put("/admin/database/databases/:database/tables/:table/rows", adminAuth, asy
 
     const { where, whereArgs } = parseWhereInput(payload);
     const setClause = entries.map(([column]) => `${quoteIdentifier(column)} = ?`).join(", ");
-    const args = [...entries.map(([, value]) => value), ...whereArgs] as any[];
+    const args = [...entries.map(([, value]) => value), ...whereArgs];
 
     const targetDb = getDatabaseClient();
     const result = await targetDb.execute({
@@ -1279,7 +2097,7 @@ app.delete("/admin/database/databases/:database/tables/:table/rows", adminAuth, 
     const targetDb = getDatabaseClient();
     const result = await targetDb.execute({
       sql: `DELETE FROM ${quoteIdentifier(targetTableName)} WHERE ${where}`,
-      args: whereArgs as any[],
+      args: whereArgs,
     });
 
     return c.json<ApiResponse>({
@@ -1329,7 +2147,7 @@ app.put("/admin/database/databases/:database/tables/:table/rows/:id", adminAuth,
     }
 
     const setClause = entries.map(([column]) => `${quoteIdentifier(column)} = ?`).join(", ");
-    const args = [...entries.map(([, value]) => value), id] as any[];
+    const args = [...entries.map(([, value]) => value), id];
 
     const targetDb = getDatabaseClient();
     const result = await targetDb.execute({
@@ -1371,7 +2189,7 @@ app.delete("/admin/database/databases/:database/tables/:table/rows/:id", adminAu
     const targetDb = getDatabaseClient();
     const result = await targetDb.execute({
       sql: `DELETE FROM ${quoteIdentifier(targetTableName)} WHERE id = ?`,
-      args: [id] as any[],
+      args: [id],
     });
 
     return c.json<ApiResponse>({
@@ -1555,13 +2373,6 @@ async function renameBucket(oldName: string, newName: string): Promise<void> {
 app.get("/admin/s3", adminAuth, async (c) => {
   let selectedBucket = c.req.query("bucket") || config.s3DefaultBucket;
 
-  const shellOpts = {
-    currentPath: "/admin/s3",
-    pageTitle: "Object Storage (S3)",
-    pageDescription: "Manage S3-compatible buckets and blobs with SeaweedFS backend.",
-    breadcrumbs: [{ label: "Storage & Databases" }, { label: "Object Storage" }],
-  };
-
   try {
     const buckets = await listAllBuckets();
     if (buckets.length > 0 && !buckets.some((bucket) => bucket.name === selectedBucket)) {
@@ -1578,42 +2389,11 @@ app.get("/admin/s3", adminAuth, async (c) => {
       }));
     }
 
-    return c.html(renderS3Page(buckets, selectedBucket, objects, undefined, shellOpts));
+    return c.html(getS3BrowserPage(buckets, selectedBucket, objects));
   } catch (error) {
     const buckets = await listAllBuckets().catch(() => []);
-    return c.html(renderS3Page(buckets, selectedBucket, [], String(error), shellOpts));
+    return c.html(getS3BrowserPage(buckets, selectedBucket, [], String(error)));
   }
-});
-
-// Service Catalog
-app.get("/admin/services", adminAuth, (c) => {
-  return c.html(renderServiceCatalogPage({
-    currentPath: "/admin/services",
-    pageTitle: "Service Catalog",
-    pageDescription: "Platform capabilities, architectural status, and future service roadmap.",
-    breadcrumbs: [{ label: "Ecosystem" }, { label: "Service Catalog" }],
-  }));
-});
-
-// Cloudflare Module
-app.get("/admin/cloudflare", adminAuth, (c) => {
-  return c.html(renderCloudflarePage({
-    currentPath: "/admin/cloudflare",
-    pageTitle: "Cloudflare Bridge",
-    pageDescription: "Edge network synchronization, Tunnels, DNS records, and cache invalidation.",
-    breadcrumbs: [{ label: "Ecosystem" }, { label: "Cloudflare Module" }],
-  }));
-});
-
-// Activity & Logs
-app.get("/admin/activity", adminAuth, async (c) => {
-  const allLogs = await getAllExecutionLogs();
-  return c.html(renderActivityPage(allLogs, {
-    currentPath: "/admin/activity",
-    pageTitle: "Activity & Logs",
-    pageDescription: "Aggregated historical execution records across worker invocations.",
-    breadcrumbs: [{ label: "Overview" }, { label: "Activity" }],
-  }));
 });
 
 // Create S3 Bucket
@@ -1739,7 +2519,17 @@ app.post("/admin/s3/object", adminAuth, async (c) => {
 
 app.post("/webhook/git", async (c) => {
     try {
-        const payload = await c.req.json();
+        const rawBody = await c.req.text();
+        const webhookSecret = Deno.env.get("GIT_WEBHOOK_SECRET") || "";
+        if (!webhookSecret) return c.json<ApiResponse>({ success: false, error: "Git webhook disabled until GIT_WEBHOOK_SECRET is configured" }, 503);
+        {
+            const sig = c.req.header("x-hub-signature-256");
+            if (!verifyGitWebhookSignature(rawBody, sig, webhookSecret)) {
+                auditLogger.record({ actor: "webhook", action: "git.pull", resource: "/webhook/git", status: "denied", detail: "Invalid HMAC signature" });
+                return c.json<ApiResponse>({ success: false, error: "Invalid webhook signature" }, 401);
+            }
+        }
+        const payload = JSON.parse(rawBody || "{}");
         const repoUrl = payload.repository?.clone_url || payload.repository?.url;
 
         if (!repoUrl) {
@@ -1747,18 +2537,19 @@ app.post("/webhook/git", async (c) => {
         }
 
         // Execute git pull
-        const child = spawn("git", ["pull"], { cwd: "./" });
-        let stdout = "";
-        let stderr = "";
-        child.stdout?.on("data", (d) => { stdout += d; });
-        child.stderr?.on("data", (d) => { stderr += d; });
-        const code = await new Promise<number>((resolve) => {
-            child.on("close", resolve);
+        const process = new Deno.Command("git", {
+            args: ["pull"],
+            cwd: "./",
         });
+
+        const { code, stdout, stderr } = await process.output();
+
+        const output = new TextDecoder().decode(stdout);
+        const error = new TextDecoder().decode(stderr);
 
         return c.json<ApiResponse>({
             success: code === 0,
-            data: { output: stdout, error: stderr, repoUrl },
+            data: { output, error, repoUrl },
         });
     } catch (error) {
         return c.json<ApiResponse>({ success: false, error: String(error) }, 500);
@@ -1769,79 +2560,81 @@ app.post("/webhook/git", async (c) => {
 // WORKER EXECUTION (api.domain.tld/run/:func)
 // ============================================================================
 
+app.use("/run/:func", async (c, next) => {
+    if (["query", "upload"].includes(c.req.param("func") || "")) return adminAuth(c, next);
+    return next();
+});
+function checkData(projectId:string,b:BindingDefinition) {
+  validateDataBinding(projectStore,projectId,b);
+  if(b.type==="R2_BUCKET"&&[config.s3DefaultBucket,config.s3ProjectsBucket,config.s3FunctionsBucket].includes(b.target))throw Error("Internal bucket is reserved");
+}
+app.post("/admin/api/d1/:name/query",adminAuth,async c=>{
+ try{const name=c.req.param("name"),p=await c.req.json();if(!owns(projectStore,String(p.projectId||"default"),"databases",name))throw Error("Database not assigned");return c.json({success:true,data:await executeD1(name,p.statements)});}
+ catch{return c.json({success:false,error:"D1 query failed"},400);}
+});
+async function executeWorker(funcName: string, request: Request, event?:unknown, preview?:{source:string,projectId:string}): Promise<Response> {
+    if (!isValidName(funcName)) return Response.json({ success: false, error: "Invalid function name" }, { status: 400 });
+    const startTime = Date.now();
+    const workerPath = `./functions/${funcName}.ts`;
+    if (!preview && !await exists(workerPath)) return Response.json({ success: false, error: "Worker not found" }, { status: 404 });
+    let response: Response;
+    try {
+        const binding = bindingRegistry.getWorkerBindings(funcName);
+        if (binding && !binding.enabled) return Response.json({ success: false, error: "Worker disabled" }, { status: 503 });
+        if (binding?.runtime === "workerd") {
+            if(!owns(projectStore,binding.projectId,"workers",funcName)||preview&&preview.projectId!==binding.projectId)throw Error("Worker is not assigned to project");
+            const resolved: Record<string, { type: string; value?: string; target?:string }> = {};
+            const activeBindings=preview?(binding.previewBindings||[]):binding.bindings;
+            for (const b of activeBindings) {
+                if (b.type === "ENV") resolved[b.name] = { type: "ENV", value: b.target };
+                else if (b.type === "SECRETS") {
+                    const secret = secretStore.decryptForRuntime(binding.projectId, preview?"development":"production", b.target);
+                    if (secret === null) throw new Error("Required Worker secret unavailable");
+                    resolved[b.name] = { type: "SECRETS", value: secret };
+                } else {checkData(binding.projectId,b);resolved[b.name]={type:b.type,target:b.target};}
+            }
+            response = await workerdManager.execute({
+                workerId: funcName, name: funcName, entrypointPath: workerPath,
+                compatibilityDate: binding.compatibilityDate, bindings: resolved, allowEgress: !preview && binding.allowEgress, allowWebSocket:!preview&&binding.allowWebSocket,
+            }, preview?.source ?? await Deno.readTextFile(workerPath), request, activeBindings.some(b=>Object.hasOwn(dataKinds,b.type)) ? dataDispatcher(projectStore,binding.projectId,activeBindings,kvStore,queueStore,s3,{
+                    store:doStore,event:(event as ActorEvent)?.kind==="actor"||(event as ActorEvent)?.kind==="alarm"?event as ActorEvent:undefined,
+                    invoke:async(b,id,r)=>{
+                      if(!r||typeof r.url!=="string"||!["GET","HEAD","POST","PUT","PATCH","DELETE","OPTIONS"].includes(r.method)||typeof r.body==="string"&&r.body.length>1048576||!Array.isArray(r.headers)||r.headers.length>64)throw Error("Invalid actor request");
+                      const url=new URL(r.url);if(!["http:","https:"].includes(url.protocol))throw Error("Invalid actor URL");
+                      const headers=new Headers(r.headers);for(const h of ["cookie","authorization","host"])headers.delete(h);
+                      const actorEvent:ActorEvent={kind:"actor",binding:b.name,className:b.className!,objectId:id,request:{url:url.toString(),method:r.method,headers:[...headers],body:["GET","HEAD"].includes(r.method)?undefined:r.body}};
+                      return doStore.runSerialized(b.target,id,async()=>{
+                        const response=await executeWorker(funcName,new Request("http://localhost/actor-event",{method:"POST"}),actorEvent);
+                        if(response.status>=500)throw Error("Actor execution failed");
+                        const body=Buffer.from(await response.arrayBuffer());
+                        if(body.length>1024*1024)throw Error("Actor response too large");
+                        return {status:response.status,headers:[...response.headers],body:body.toString("base64")};
+                      });
+                    }
+                }) : undefined, event);
+        } else {
+            if(preview||event)throw Error("Isolated Workerd required");
+            // Trusted existing Deno functions only. No claim of isolation on the legacy adapter.
+            const module = await import(`${workerPath}?t=${Date.now()}`);
+            if (typeof module.default !== "function") throw new Error("Legacy Worker must export a function; configure Workerd for fetch handlers");
+            const params = request.method === "GET" ? Object.fromEntries(new URL(request.url).searchParams) : await request.json().catch(() => ({}));
+            const result = await module.default(services, params);
+            response = Response.json({ success: true, data: result, timestamp: Date.now() });
+        }
+    } catch {
+        response = Response.json({ success: false, error: "Worker execution failed; check runtime configuration" }, { status: 500 });
+    }
+    const duration = Date.now() - startTime;
+    const ok = response.status < 400;
+    await logExecution(funcName, { timestamp: new Date().toISOString(), status: ok ? "success" : "error", duration, error: ok ? undefined : `HTTP ${response.status}` });
+    telemetryStore.record({ method: request.method, path: `/run/${funcName}`, status: response.status, durationMs: duration, workerName: funcName });
+    return response;
+}
 app.all("/run/:func", async (c) => {
     const subdomain = c.get("subdomain");
-
-  if (!isLocalhostMode && subdomain !== "api") {
-        return c.json<ApiResponse>({ success: false, error: "Access workers via api.domain.tld" }, 400);
-    }
-
-    const funcName = c.req.param("func");
-
-    if (!isValidName(funcName)) {
-        return c.json<ApiResponse>({ success: false, error: "Invalid function name" }, 400);
-    }
-
-    const startTime = Date.now();
-
-    try {
-        // Dynamic import with cache-busting
-        const timestamp = Date.now();
-        const workerPath = `./functions/${funcName}.ts`;
-
-        if (!await exists(workerPath)) {
-            return c.json<ApiResponse>({ success: false, error: "Worker not found" }, 404);
-        }
-
-        // Import with cache busting
-        const fileUrl = pathToFileURL(path.resolve(workerPath)).href + `?t=${timestamp}`;
-        const module = await import(fileUrl);
-        const handler = module.default;
-
-        if (typeof handler !== "function") {
-            throw new Error("Worker must export a default function");
-        }
-
-        // Get request params
-        const params = c.req.method === "GET"
-            ? Object.fromEntries(new URL(c.req.url).searchParams)
-            : await c.req.json().catch(() => ({}));
-
-        // Execute worker with service injection
-        const result = await handler(services, params);
-
-        const duration = Date.now() - startTime;
-
-        // Log execution
-        await logExecution(funcName, {
-            timestamp: new Date().toISOString(),
-            status: "success",
-            duration,
-        });
-
-        return c.json<ApiResponse>({
-            success: true,
-            data: result,
-            timestamp: Date.now(),
-        });
-    } catch (error) {
-        const duration = Date.now() - startTime;
-        const errorMessage = String(error);
-
-        // Log error
-        await logExecution(funcName, {
-            timestamp: new Date().toISOString(),
-            status: "error",
-            duration,
-            error: errorMessage,
-        });
-
-        return c.json<ApiResponse>({
-            success: false,
-            error: errorMessage,
-            timestamp: Date.now(),
-        }, 500);
-    }
+    if (!isLocalhostMode && subdomain !== "api" && !(subdomain === "admin" && ["query", "upload"].includes(c.req.param("func"))))
+        return c.json({ success: false, error: "Access workers via api domain" }, 400);
+    return executeWorker(c.req.param("func"), c.req.raw);
 });
 
 // ============================================================================
@@ -1849,42 +2642,8 @@ app.all("/run/:func", async (c) => {
 // ============================================================================
 
 async function serveProjectFile(c: Context, projectName: string, requestPath: string) {
-  if (!isValidName(projectName)) {
-    return c.text("Invalid project name", 400);
-  }
-
-  const normalizedPath = requestPath === "/" ? "/index.html" : requestPath;
-  const filePath = join("./storage/pages", projectName, normalizedPath);
-
-  try {
-    if (!await exists(filePath)) {
-      const indexPath = join(filePath, "index.html");
-      if (await exists(indexPath)) {
-        const content = await fsp.readFile(indexPath);
-        return c.body(content, 200, { "Content-Type": "text/html" });
-      }
-      return c.notFound();
-    }
-
-    const stat = await fsp.stat(filePath);
-    if (stat.isDirectory()) {
-      const indexPath = join(filePath, "index.html");
-      if (await exists(indexPath)) {
-        const content = await fsp.readFile(indexPath);
-        return c.body(content, 200, { "Content-Type": "text/html" });
-      }
-      return c.text("Directory listing not allowed", 403);
-    }
-
-    const content = await fsp.readFile(filePath);
-    const ext = extname(filePath);
-    const mimeType = getMimeType(ext);
-
-    return c.body(content, 200, { "Content-Type": mimeType });
-  } catch (error) {
-    console.error("Error serving file:", error);
-    return c.notFound();
-  }
+  if (!isValidName(projectName)) return c.text("Invalid project name", 400);
+  return serveStaticPage(`./storage/pages/${projectName}`, requestPath, c.req.raw, getMimeType);
 }
 
 app.get("/pages/:project", async (c) => {
@@ -1902,13 +2661,13 @@ app.get("/pages/:project/*", async (c) => {
   }
 
   const projectName = c.req.param("project");
-  const wildcardPath = c.req.param("*") || "";
-  const requestPath = `/${wildcardPath}`;
+  const requestPath = c.req.path.slice(("/pages/" + projectName).length) || "/";
   return await serveProjectFile(c, projectName, requestPath);
 });
 
-app.get("/*", async (c) => {
-  if (isLocalhostMode) {
+app.all("/*", async (c) => {
+  const host = c.req.header("host") || "";
+  if (isLocalhostMode || !host.toLowerCase().replace(/:\d+$/,"").endsWith("."+config.domain.toLowerCase()) || !["GET","HEAD"].includes(c.req.method)) {
     return c.notFound();
   }
 
@@ -1919,1151 +2678,31 @@ app.get("/*", async (c) => {
         return c.notFound();
     }
 
-    return await serveProjectFile(c, String(subdomain || ""), c.req.path);
+    return await serveProjectFile(c, subdomain, c.req.path);
 });
 
 // ============================================================================
-// HTML TEMPLATES
+// HTML TEMPLATES (Delegated to ./ui/pages.ts)
 // ============================================================================
 
 function getLoginPage(error?: string): string {
-    return `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>V8Box - Admin Login</title>
-  <script src="https://cdn.tailwindcss.com"></script>
-</head>
-<body class="bg-gradient-to-br from-slate-900 via-purple-900 to-slate-900 min-h-screen flex items-center justify-center">
-  <div class="bg-white/10 backdrop-blur-lg rounded-2xl shadow-2xl p-8 w-96">
-    <h1 class="text-3xl font-bold text-white mb-6 text-center">V8Box Admin</h1>
-    ${error ? `<div class="bg-red-500/20 border border-red-500 text-red-200 px-4 py-3 rounded mb-4">${error}</div>` : ""}
-    <form method="POST" action="/admin/login">
-      <input type="password" name="password" placeholder="Admin Password" 
-        class="w-full px-4 py-3 bg-white/20 text-white placeholder-white/60 rounded-lg mb-4 focus:outline-none focus:ring-2 focus:ring-purple-500">
-      <button type="submit" class="w-full bg-purple-600 hover:bg-purple-700 text-white font-semibold py-3 rounded-lg transition">
-        Login
-      </button>
-    </form>
-  </div>
-</body>
-</html>`;
-}
-
-function getDashboardPage(workers: { name: string; size: number }[]): string {
-    return `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>V8Box - Dashboard</title>
-  <script src="https://cdn.tailwindcss.com"></script>
-</head>
-<body class="bg-gray-900 text-white">
-  <nav class="bg-gray-800 border-b border-gray-700 px-6 py-4">
-    <div class="flex justify-between items-center">
-      <h1 class="text-2xl font-bold text-purple-400">V8Box Dashboard</h1>
-      <div class="space-x-4">
-        <a href="/admin" class="text-purple-400 hover:text-purple-300">Workers</a>
-        <a href="/admin/pages" class="text-gray-400 hover:text-white">Pages</a>
-        <a href="/admin/database" class="text-gray-400 hover:text-white">Database</a>
-        <a href="/admin/s3" class="text-gray-400 hover:text-white">S3 Browser</a>
-        <a href="/admin/logout" class="text-red-400 hover:text-red-300">Logout</a>
-      </div>
-    </div>
-  </nav>
-  
-  <div class="container mx-auto px-6 py-8">
-    <div class="flex justify-between items-center mb-6">
-      <h2 class="text-3xl font-bold">Workers</h2>
-      <a href="/admin/worker/new.ts" class="bg-purple-600 hover:bg-purple-700 px-6 py-2 rounded-lg font-semibold">+ New Worker</a>
-    </div>
-    
-    <div class="bg-gray-800 rounded-lg overflow-hidden">
-      <table class="w-full">
-        <thead class="bg-gray-700">
-          <tr>
-            <th class="px-6 py-3 text-left">Name</th>
-            <th class="px-6 py-3 text-left">Size</th>
-            <th class="px-6 py-3 text-right">Actions</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${workers.length === 0 ?
-            '<tr><td colspan="3" class="px-6 py-8 text-center text-gray-400">No workers found. Create your first worker!</td></tr>' :
-            workers.map(w => `
-              <tr class="border-t border-gray-700 hover:bg-gray-700/50">
-                <td class="px-6 py-4 font-mono">${w.name}</td>
-                <td class="px-6 py-4">${(w.size / 1024).toFixed(2)} KB</td>
-                <td class="px-6 py-4 text-right space-x-2">
-                  <a href="/admin/worker/${w.name}" class="text-blue-400 hover:text-blue-300">Edit</a>
-                  <button onclick="deleteWorker('${w.name}')" class="text-red-400 hover:text-red-300">Delete</button>
-                </td>
-              </tr>
-            `).join("")}
-        </tbody>
-      </table>
-    </div>
-  </div>
-  
-  <script>
-    async function deleteWorker(name) {
-      if (!confirm('Delete worker: ' + name + '?')) return;
-      try {
-        const res = await fetch('/admin/worker/' + name, { method: 'DELETE' });
-        const data = await res.json();
-        if (data.success) {
-          location.reload();
-        } else {
-          alert('Error: ' + data.error);
-        }
-      } catch (err) {
-        alert('Error: ' + err.message);
-      }
-    }
-  </script>
-</body>
-</html>`;
+    return renderLoginPage(error, config.domain === "localhost" ? `localhost:${config.port}` : config.domain);
 }
 
 function getWorkerEditorPage(name: string, code: string, logs: string[]): string {
-    return `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>V8Box - Edit ${name}</title>
-  <script src="https://cdn.tailwindcss.com"></script>
-</head>
-<body class="bg-gray-900 text-white">
-  <nav class="bg-gray-800 border-b border-gray-700 px-6 py-4">
-    <div class="flex justify-between items-center">
-      <h1 class="text-2xl font-bold text-purple-400">Edit Worker: ${name}</h1>
-      <div class="space-x-4">
-        <a href="/admin" class="text-gray-400 hover:text-white">← Back</a>
-        <a href="/admin/logout" class="text-red-400 hover:text-red-300">Logout</a>
-      </div>
-    </div>
-  </nav>
-  
-  <div class="container mx-auto px-6 py-8">
-    <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
-      <!-- Code Editor -->
-      <div class="lg:col-span-2">
-        <div class="bg-gray-800 rounded-lg p-6">
-          <h3 class="text-xl font-bold mb-4">Code Editor</h3>
-          <textarea id="code" rows="25" class="w-full bg-gray-900 text-green-400 font-mono text-sm p-4 rounded border border-gray-700 focus:outline-none focus:ring-2 focus:ring-purple-500">${code.replace(/</g, "&lt;").replace(/>/g, "&gt;")}</textarea>
-          <div class="mt-4 flex gap-4">
-            <button onclick="saveCode()" class="bg-purple-600 hover:bg-purple-700 px-6 py-2 rounded-lg font-semibold">Save</button>
-            <button onclick="testWorker()" class="bg-blue-600 hover:bg-blue-700 px-6 py-2 rounded-lg font-semibold">Test Run</button>
-          </div>
-          <div id="message" class="mt-4"></div>
-        </div>
-      </div>
-      
-      <!-- Logs -->
-      <div class="lg:col-span-1">
-        <div class="bg-gray-800 rounded-lg p-6">
-          <h3 class="text-xl font-bold mb-4">Execution Logs (Last 50)</h3>
-          <div class="bg-gray-900 text-xs font-mono p-4 rounded border border-gray-700 h-96 overflow-y-auto">
-            ${logs.length === 0 ?
-            '<div class="text-gray-500">No logs yet</div>' :
-            logs.map(log => `<div class="mb-1">${log.replace(/</g, "&lt;").replace(/>/g, "&gt;")}</div>`).join("")}
-          </div>
-        </div>
-      </div>
-    </div>
-  </div>
-  
-  <script>
-    async function saveCode() {
-      const code = document.getElementById('code').value;
-      const msg = document.getElementById('message');
-      try {
-        const res = await fetch('/admin/worker/${name}', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-          body: 'code=' + encodeURIComponent(code)
-        });
-        const data = await res.json();
-        if (data.success) {
-          msg.innerHTML = '<div class="bg-green-600 text-white px-4 py-2 rounded">Saved successfully!</div>';
-          setTimeout(() => msg.innerHTML = '', 3000);
-        } else {
-          msg.innerHTML = '<div class="bg-red-600 text-white px-4 py-2 rounded">Error: ' + data.error + '</div>';
-        }
-      } catch (err) {
-        msg.innerHTML = '<div class="bg-red-600 text-white px-4 py-2 rounded">Error: ' + err.message + '</div>';
-      }
-    }
-    
-    async function testWorker() {
-      const funcName = '${name}'.replace('.ts', '');
-      const workerUrl = ${isLocalhostMode ? "window.location.origin + '/run/' + funcName" : "'http://api." + config.domain + ":" + config.port + "/run/' + funcName"};
-      window.open(workerUrl, '_blank');
-    }
-  </script>
-</body>
-</html>`;
+    return renderWorkerEditorPage(name, code, logs, isLocalhostMode, config.domain, config.port);
 }
 
 function getPagesManagerPage(projects: PageProject[]): string {
-    return `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>V8Box - Pages Manager</title>
-  <script src="https://cdn.tailwindcss.com"></script>
-</head>
-<body class="bg-gray-900 text-white">
-  <nav class="bg-gray-800 border-b border-gray-700 px-6 py-4">
-    <div class="flex justify-between items-center">
-      <h1 class="text-2xl font-bold text-purple-400">Pages Manager</h1>
-      <div class="space-x-4">
-        <a href="/admin" class="text-gray-400 hover:text-white">Workers</a>
-        <a href="/admin/pages" class="text-purple-400 hover:text-purple-300">Pages</a>
-        <a href="/admin/database" class="text-gray-400 hover:text-white">Database</a>
-        <a href="/admin/s3" class="text-gray-400 hover:text-white">S3 Browser</a>
-        <a href="/admin/logout" class="text-red-400 hover:text-red-300">Logout</a>
-      </div>
-    </div>
-  </nav>
-  
-  <div class="container mx-auto px-6 py-8">
-    <!-- Upload Form -->
-    <div class="bg-gray-800 rounded-lg p-6 mb-6">
-      <h2 class="text-2xl font-bold mb-4">Upload New Project</h2>
-      <form onsubmit="uploadProject(event)" class="space-y-4">
-        <div>
-          <label class="block mb-2">Project Name (subdomain)</label>
-          <input type="text" id="projectName" placeholder="mysite" pattern="[a-zA-Z0-9_-]+" 
-            class="w-full px-4 py-2 bg-gray-900 rounded border border-gray-700 focus:outline-none focus:ring-2 focus:ring-purple-500">
-        </div>
-        <div>
-          <label class="block mb-2">ZIP File</label>
-          <input type="file" id="zipFile" accept=".zip" required
-            class="w-full px-4 py-2 bg-gray-900 rounded border border-gray-700">
-        </div>
-        <button type="submit" class="bg-purple-600 hover:bg-purple-700 px-6 py-2 rounded-lg font-semibold">Upload & Extract</button>
-      </form>
-      <div id="uploadMessage" class="mt-4"></div>
-    </div>
-    
-    <!-- Projects List -->
-    <div class="bg-gray-800 rounded-lg overflow-hidden">
-      <table class="w-full">
-        <thead class="bg-gray-700">
-          <tr>
-            <th class="px-6 py-3 text-left">Project Name</th>
-            <th class="px-6 py-3 text-left">Files</th>
-            <th class="px-6 py-3 text-left">URL</th>
-            <th class="px-6 py-3 text-right">Actions</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${projects.length === 0 ?
-            '<tr><td colspan="4" class="px-6 py-8 text-center text-gray-400">No projects found. Upload your first project!</td></tr>' :
-            projects.map(p => `
-              <tr class="border-t border-gray-700 hover:bg-gray-700/50">
-                <td class="px-6 py-4 font-mono">${p.name}</td>
-                <td class="px-6 py-4">${p.files} files</td>
-                <td class="px-6 py-4"><a href="${getProjectBaseUrl(p.name)}" target="_blank" class="text-blue-400 hover:text-blue-300">${getProjectBaseUrl(p.name)}</a></td>
-                <td class="px-6 py-4 text-right">
-                  <button onclick="deleteProject('${p.name}')" class="text-red-400 hover:text-red-300">Delete</button>
-                </td>
-              </tr>
-            `).join("")}
-        </tbody>
-      </table>
-    </div>
-  </div>
-  
-  <script>
-    async function uploadProject(e) {
-      e.preventDefault();
-      const msg = document.getElementById('uploadMessage');
-      const projectName = document.getElementById('projectName').value;
-      const zipFile = document.getElementById('zipFile').files[0];
-      
-      if (!zipFile) {
-        msg.innerHTML = '<div class="bg-red-600 text-white px-4 py-2 rounded">Please select a ZIP file</div>';
-        return;
-      }
-      
-      const formData = new FormData();
-      formData.append('file', zipFile);
-      if (projectName) formData.append('project_name', projectName);
-      
-      msg.innerHTML = '<div class="bg-blue-600 text-white px-4 py-2 rounded">Uploading and extracting...</div>';
-      
-      try {
-        const res = await fetch('/admin/pages/upload', {
-          method: 'POST',
-          body: formData
-        });
-        const data = await res.json();
-        if (data.success) {
-          msg.innerHTML = '<div class="bg-green-600 text-white px-4 py-2 rounded">Project uploaded successfully!</div>';
-          setTimeout(() => location.reload(), 1500);
-        } else {
-          msg.innerHTML = '<div class="bg-red-600 text-white px-4 py-2 rounded">Error: ' + data.error + '</div>';
-        }
-      } catch (err) {
-        msg.innerHTML = '<div class="bg-red-600 text-white px-4 py-2 rounded">Error: ' + err.message + '</div>';
-      }
-    }
-    
-    async function deleteProject(name) {
-      if (!confirm('Delete project: ' + name + '? This will remove all files.')) return;
-      try {
-        const res = await fetch('/admin/pages/' + name, { method: 'DELETE' });
-        const data = await res.json();
-        if (data.success) {
-          location.reload();
-        } else {
-          alert('Error: ' + data.error);
-        }
-      } catch (err) {
-        alert('Error: ' + err.message);
-      }
-    }
-  </script>
-</body>
-</html>`;
+    return renderPagesManagerPage(projects, getProjectBaseUrl);
 }
 
 function getDatabaseExplorerPage(): string {
-  return `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>V8Box - Database Explorer</title>
-  <script src="https://cdn.tailwindcss.com"></script>
-</head>
-<body class="bg-gray-900 text-white">
-  <nav class="bg-gray-800 border-b border-gray-700 px-6 py-4">
-    <div class="flex justify-between items-center">
-      <h1 class="text-2xl font-bold text-purple-400">Database Explorer</h1>
-      <div class="space-x-4">
-        <a href="/admin" class="text-gray-400 hover:text-white">Workers</a>
-        <a href="/admin/pages" class="text-gray-400 hover:text-white">Pages</a>
-        <a href="/admin/database" class="text-purple-400 hover:text-purple-300">Database</a>
-        <a href="/admin/s3" class="text-gray-400 hover:text-white">S3 Browser</a>
-        <a href="/admin/logout" class="text-red-400 hover:text-red-300">Logout</a>
-      </div>
-    </div>
-  </nav>
-  
-  <div class="container mx-auto px-6 py-8">
-    <div id="dbMessage" class="mb-6"></div>
-
-    <div class="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
-      <div class="bg-gray-800 rounded-lg p-6">
-        <h2 class="text-xl font-bold mb-4">Database Management</h2>
-        <div class="mb-4">
-          <label class="block mb-2 text-sm text-gray-300">Active Database</label>
-          <div class="flex gap-2">
-            <select id="databaseSelect" class="flex-1 bg-gray-900 border border-gray-700 rounded px-3 py-2"></select>
-            <button onclick="loadDatabases()" class="bg-gray-700 hover:bg-gray-600 px-4 py-2 rounded">Refresh</button>
-          </div>
-        </div>
-        <div class="mb-4">
-          <label class="block mb-2 text-sm text-gray-300">Create New Database</label>
-          <div class="flex gap-2">
-            <input id="newDatabaseName" type="text" placeholder="crm"
-              class="flex-1 bg-gray-900 border border-gray-700 rounded px-3 py-2" />
-            <button onclick="createDatabase()" class="bg-green-600 hover:bg-green-700 px-4 py-2 rounded">Create</button>
-          </div>
-        </div>
-        <button onclick="deleteDatabase()" class="bg-red-600 hover:bg-red-700 px-4 py-2 rounded">Delete Active Database</button>
-      </div>
-
-      <div class="bg-gray-800 rounded-lg p-6">
-        <h2 class="text-xl font-bold mb-4">Table Management</h2>
-        <div class="mb-4">
-          <label class="block mb-2 text-sm text-gray-300">Active Table</label>
-          <div class="flex gap-2">
-            <select id="tableSelect" class="flex-1 bg-gray-900 border border-gray-700 rounded px-3 py-2"></select>
-            <button onclick="loadTables()" class="bg-gray-700 hover:bg-gray-600 px-4 py-2 rounded">Refresh</button>
-          </div>
-        </div>
-        <div class="mb-4">
-          <label class="block mb-2 text-sm text-gray-300">Table Name</label>
-          <input id="newTableName" type="text" placeholder="customers"
-            class="w-full bg-gray-900 border border-gray-700 rounded px-3 py-2" />
-        </div>
-        <div class="mb-4">
-          <label class="block mb-2 text-sm text-gray-300">Columns (JSON Array)</label>
-          <textarea id="tableColumns" rows="6" class="w-full bg-gray-900 text-green-400 font-mono text-xs p-3 rounded border border-gray-700">[
-  {"name":"id","type":"INTEGER","primaryKey":true,"autoIncrement":true},
-  {"name":"name","type":"TEXT","nullable":false},
-  {"name":"email","type":"TEXT","unique":true},
-  {"name":"status","type":"TEXT","default":"active"}
-]</textarea>
-        </div>
-        <div class="flex flex-wrap gap-2">
-          <button onclick="createTable()" class="bg-purple-600 hover:bg-purple-700 px-4 py-2 rounded">Create Table</button>
-          <button onclick="deleteTable()" class="bg-red-600 hover:bg-red-700 px-4 py-2 rounded">Delete Active Table</button>
-          <button onclick="readRows()" class="bg-indigo-600 hover:bg-indigo-700 px-4 py-2 rounded">Refresh Table Content</button>
-        </div>
-      </div>
-    </div>
-
-    <div class="bg-gray-800 rounded-lg p-6 mb-6">
-      <h2 class="text-xl font-bold mb-4">Rows CRUD</h2>
-      <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <div>
-          <label class="block mb-2 text-sm text-gray-300">Insert Row (JSON Object)</label>
-          <textarea id="insertRowData" rows="6" class="w-full bg-gray-900 text-green-400 font-mono text-xs p-3 rounded border border-gray-700">{
-  "name": "Andi",
-  "email": "andi@example.com",
-  "status": "active"
-}</textarea>
-          <button onclick="insertRow()" class="mt-3 bg-blue-600 hover:bg-blue-700 px-4 py-2 rounded">Insert Row</button>
-          <button onclick="readRows()" class="mt-3 ml-2 bg-gray-700 hover:bg-gray-600 px-4 py-2 rounded">Read Rows</button>
-        </div>
-
-        <div>
-          <label class="block mb-2 text-sm text-gray-300">Where Filter</label>
-          <input id="whereClause" type="text" value="email = ?"
-            class="w-full bg-gray-900 border border-gray-700 rounded px-3 py-2 mb-2" />
-          <label class="block mb-2 text-sm text-gray-300">Where Args (JSON Array)</label>
-          <textarea id="whereArgs" rows="3" class="w-full bg-gray-900 text-green-400 font-mono text-xs p-3 rounded border border-gray-700 mb-2">["andi@example.com"]</textarea>
-          <label class="block mb-2 text-sm text-gray-300">Update Data (JSON Object)</label>
-          <textarea id="updateWhereData" rows="3" class="w-full bg-gray-900 text-green-400 font-mono text-xs p-3 rounded border border-gray-700">{
-  "status": "inactive"
-}</textarea>
-          <div class="mt-3">
-            <button onclick="searchRows()" class="bg-cyan-600 hover:bg-cyan-700 px-4 py-2 rounded">Search</button>
-            <button onclick="updateRowsByWhere()" class="ml-2 bg-yellow-600 hover:bg-yellow-700 px-4 py-2 rounded">Update</button>
-            <button onclick="deleteRowsByWhere()" class="ml-2 bg-red-600 hover:bg-red-700 px-4 py-2 rounded">Delete</button>
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <div class="bg-gray-800 rounded-lg p-6 mb-6">
-      <h2 class="text-2xl font-bold mb-4">Execute SQL Query</h2>
-      <div class="mb-4">
-        <label class="block mb-2 text-sm text-gray-300">Database (global atau nama database)</label>
-        <input id="databaseName" type="text" placeholder="global"
-          class="w-full bg-gray-900 text-white font-mono text-sm p-3 rounded border border-gray-700 focus:outline-none focus:ring-2 focus:ring-purple-500" />
-      </div>
-      <textarea id="sqlQuery" rows="6" placeholder="SELECT * FROM users LIMIT 10;" 
-        class="w-full bg-gray-900 text-green-400 font-mono text-sm p-4 rounded border border-gray-700 focus:outline-none focus:ring-2 focus:ring-purple-500"></textarea>
-      <button onclick="executeQuery()" class="mt-4 bg-purple-600 hover:bg-purple-700 px-6 py-2 rounded-lg font-semibold">Execute</button>
-    </div>
-    
-    <div id="results" class="bg-gray-800 rounded-lg p-6">
-      <h3 class="text-xl font-bold mb-4">Results</h3>
-      <div id="resultsContent" class="text-gray-400">Enter a query and click Execute</div>
-    </div>
-  </div>
-  
-  <script>
-    function getActiveDatabase() {
-      const selected = document.getElementById('databaseSelect');
-      if (!selected || !selected.value) return 'global';
-      return selected.value;
-    }
-
-    function getActiveTable() {
-      const selected = document.getElementById('tableSelect');
-      return selected && selected.value ? selected.value : '';
-    }
-
-    function showMessage(type, message) {
-      const el = document.getElementById('dbMessage');
-      const colors = {
-        success: 'bg-green-600',
-        error: 'bg-red-600',
-        info: 'bg-blue-600',
-      };
-      el.innerHTML = '<div class="' + (colors[type] || colors.info) + ' text-white px-4 py-2 rounded">' + message + '</div>';
-      setTimeout(() => {
-        if (el.innerHTML.includes(message)) {
-          el.innerHTML = '';
-        }
-      }, 3000);
-    }
-
-    function escapeHtml(value) {
-      return String(value)
-        .replaceAll('&', '&amp;')
-        .replaceAll('<', '&lt;')
-        .replaceAll('>', '&gt;')
-        .replaceAll('"', '&quot;')
-        .replaceAll("'", '&#39;');
-    }
-
-    async function loadDatabases() {
-      try {
-        const res = await fetch('/admin/database/databases');
-        const data = await res.json();
-        if (!data.success) {
-          showMessage('error', data.error || 'Failed to load databases');
-          return;
-        }
-
-        const select = document.getElementById('databaseSelect');
-        const current = select.value || 'global';
-        const databases = data.data.databases || [];
-        select.innerHTML = databases.map((name) => '<option value="' + escapeHtml(name) + '">' + escapeHtml(name) + '</option>').join('');
-        select.value = databases.includes(current) ? current : (databases[0] || 'global');
-        document.getElementById('databaseName').value = select.value || 'global';
-        await loadTables();
-      } catch (err) {
-        showMessage('error', 'Failed to load databases: ' + err.message);
-      }
-    }
-
-    async function createDatabase() {
-      const name = document.getElementById('newDatabaseName').value.trim();
-      if (!name) {
-        showMessage('error', 'Database name is required');
-        return;
-      }
-
-      try {
-        const res = await fetch('/admin/database/databases', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ name }),
-        });
-        const data = await res.json();
-        if (!data.success) {
-          showMessage('error', data.error || 'Failed to create database');
-          return;
-        }
-        showMessage('success', 'Database created: ' + name);
-        document.getElementById('newDatabaseName').value = '';
-        await loadDatabases();
-        document.getElementById('databaseSelect').value = name;
-        document.getElementById('databaseName').value = name;
-        await loadTables();
-      } catch (err) {
-        showMessage('error', 'Failed to create database: ' + err.message);
-      }
-    }
-
-    async function deleteDatabase() {
-      const database = getActiveDatabase();
-      if (database === 'global') {
-        showMessage('error', 'Database global tidak bisa dihapus');
-        return;
-      }
-      if (!confirm('Delete database ' + database + '?')) return;
-
-      try {
-        const res = await fetch('/admin/database/databases/' + encodeURIComponent(database), { method: 'DELETE' });
-        const data = await res.json();
-        if (!data.success) {
-          showMessage('error', data.error || 'Failed to delete database');
-          return;
-        }
-        showMessage('success', 'Database deleted: ' + database);
-        await loadDatabases();
-      } catch (err) {
-        showMessage('error', 'Failed to delete database: ' + err.message);
-      }
-    }
-
-    async function loadTables() {
-      const database = getActiveDatabase();
-      document.getElementById('databaseName').value = database;
-
-      try {
-        const res = await fetch('/admin/database/databases/' + encodeURIComponent(database) + '/tables');
-        const data = await res.json();
-        if (!data.success) {
-          showMessage('error', data.error || 'Failed to load tables');
-          return;
-        }
-
-        const tables = data.data.tables || [];
-        const select = document.getElementById('tableSelect');
-        const current = select.value || '';
-        select.innerHTML = tables.map((name) => '<option value="' + escapeHtml(name) + '">' + escapeHtml(name) + '</option>').join('');
-        if (tables.length > 0) {
-          select.value = tables.includes(current) ? current : tables[0];
-        }
-      } catch (err) {
-        showMessage('error', 'Failed to load tables: ' + err.message);
-      }
-    }
-
-    async function createTable() {
-      const database = getActiveDatabase();
-      const tableName = document.getElementById('newTableName').value.trim();
-      const columnsRaw = document.getElementById('tableColumns').value;
-
-      if (!tableName) {
-        showMessage('error', 'Table name is required');
-        return;
-      }
-
-      let columns;
-      try {
-        columns = JSON.parse(columnsRaw);
-      } catch {
-        showMessage('error', 'Columns JSON is invalid');
-        return;
-      }
-
-      try {
-        const res = await fetch('/admin/database/databases/' + encodeURIComponent(database) + '/tables', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ tableName, columns }),
-        });
-        const data = await res.json();
-        if (!data.success) {
-          showMessage('error', data.error || 'Failed to create table');
-          return;
-        }
-        showMessage('success', 'Table created: ' + tableName);
-        document.getElementById('newTableName').value = '';
-        await loadTables();
-        document.getElementById('tableSelect').value = tableName;
-      } catch (err) {
-        showMessage('error', 'Failed to create table: ' + err.message);
-      }
-    }
-
-    async function deleteTable() {
-      const database = getActiveDatabase();
-      const table = getActiveTable();
-
-      if (!table) {
-        showMessage('error', 'Pilih table terlebih dahulu');
-        return;
-      }
-
-      if (!confirm('Delete table ' + table + ' di database ' + database + '?')) return;
-
-      try {
-        const res = await fetch('/admin/database/databases/' + encodeURIComponent(database) + '/tables/' + encodeURIComponent(table), {
-          method: 'DELETE',
-        });
-        const data = await res.json();
-        if (!data.success) {
-          showMessage('error', data.error || 'Failed to delete table');
-          return;
-        }
-
-        showMessage('success', 'Table deleted: ' + table);
-        await loadTables();
-        document.getElementById('resultsContent').innerHTML = '<div class="text-gray-400">Table deleted. Select table lain untuk lihat isi.</div>';
-      } catch (err) {
-        showMessage('error', 'Failed to delete table: ' + err.message);
-      }
-    }
-
-    async function insertRow() {
-      const database = getActiveDatabase();
-      const table = getActiveTable();
-      if (!table) {
-        showMessage('error', 'Pilih table terlebih dahulu');
-        return;
-      }
-
-      let rowData;
-      try {
-        rowData = JSON.parse(document.getElementById('insertRowData').value);
-      } catch {
-        showMessage('error', 'Insert row JSON tidak valid');
-        return;
-      }
-
-      try {
-        const res = await fetch('/admin/database/databases/' + encodeURIComponent(database) + '/tables/' + encodeURIComponent(table) + '/rows', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ data: rowData }),
-        });
-        const data = await res.json();
-        if (!data.success) {
-          showMessage('error', data.error || 'Failed to insert row');
-          return;
-        }
-        showMessage('success', 'Row inserted. Affected: ' + (data.data.rowsAffected || 0));
-        await readRows();
-      } catch (err) {
-        showMessage('error', 'Failed to insert row: ' + err.message);
-      }
-    }
-
-    async function readRows() {
-      const database = getActiveDatabase();
-      const table = getActiveTable();
-      if (!table) {
-        showMessage('error', 'Pilih table terlebih dahulu');
-        return;
-      }
-
-      const resultsContent = document.getElementById('resultsContent');
-      resultsContent.innerHTML = '<div class="text-blue-400">Loading rows...</div>';
-
-      try {
-        const res = await fetch('/admin/database/databases/' + encodeURIComponent(database) + '/tables/' + encodeURIComponent(table) + '/rows?limit=50&order=DESC');
-        const data = await res.json();
-        if (!data.success) {
-          resultsContent.innerHTML = '<div class="text-red-400">Error: ' + (data.error || 'Failed to read rows') + '</div>';
-          return;
-        }
-
-        renderRowsResult(data.data);
-      } catch (err) {
-        resultsContent.innerHTML = '<div class="text-red-400">Error: ' + err.message + '</div>';
-      }
-    }
-
-    function parseWherePayload() {
-      const where = document.getElementById('whereClause').value.trim();
-      const whereArgsRaw = document.getElementById('whereArgs').value.trim() || '[]';
-
-      if (!where) {
-        throw new Error('Where clause is required');
-      }
-
-      let whereArgs;
-      try {
-        whereArgs = JSON.parse(whereArgsRaw);
-      } catch {
-        throw new Error('Where args JSON tidak valid');
-      }
-
-      if (!Array.isArray(whereArgs)) {
-        throw new Error('Where args harus array');
-      }
-
-      return { where, whereArgs };
-    }
-
-    async function searchRows() {
-      const database = getActiveDatabase();
-      const table = getActiveTable();
-      if (!table) {
-        showMessage('error', 'Pilih table terlebih dahulu');
-        return;
-      }
-
-      let wherePayload;
-      try {
-        wherePayload = parseWherePayload();
-      } catch (err) {
-        showMessage('error', err.message);
-        return;
-      }
-
-      const resultsContent = document.getElementById('resultsContent');
-      resultsContent.innerHTML = '<div class="text-blue-400">Searching rows...</div>';
-
-      try {
-        const res = await fetch('/admin/database/databases/' + encodeURIComponent(database) + '/tables/' + encodeURIComponent(table) + '/rows/search', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ...wherePayload, limit: 50, offset: 0, order: 'DESC' }),
-        });
-        const data = await res.json();
-        if (!data.success) {
-          resultsContent.innerHTML = '<div class="text-red-400">Error: ' + (data.error || 'Search failed') + '</div>';
-          return;
-        }
-        renderRowsResult(data.data);
-      } catch (err) {
-        resultsContent.innerHTML = '<div class="text-red-400">Error: ' + err.message + '</div>';
-      }
-    }
-
-    async function updateRowsByWhere() {
-      const database = getActiveDatabase();
-      const table = getActiveTable();
-      if (!table) {
-        showMessage('error', 'Pilih table terlebih dahulu');
-        return;
-      }
-
-      let wherePayload;
-      let updateData;
-      try {
-        wherePayload = parseWherePayload();
-        updateData = JSON.parse(document.getElementById('updateWhereData').value);
-      } catch (err) {
-        showMessage('error', err.message || 'Payload tidak valid');
-        return;
-      }
-
-      try {
-        const res = await fetch('/admin/database/databases/' + encodeURIComponent(database) + '/tables/' + encodeURIComponent(table) + '/rows', {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ data: updateData, ...wherePayload }),
-        });
-        const data = await res.json();
-        if (!data.success) {
-          showMessage('error', data.error || 'Update failed');
-          return;
-        }
-        showMessage('success', 'Rows updated: ' + (data.data.rowsAffected || 0));
-        await searchRows();
-      } catch (err) {
-        showMessage('error', 'Update failed: ' + err.message);
-      }
-    }
-
-    async function deleteRowsByWhere() {
-      const database = getActiveDatabase();
-      const table = getActiveTable();
-      if (!table) {
-        showMessage('error', 'Pilih table terlebih dahulu');
-        return;
-      }
-
-      let wherePayload;
-      try {
-        wherePayload = parseWherePayload();
-      } catch (err) {
-        showMessage('error', err.message);
-        return;
-      }
-
-      if (!confirm('Delete rows di table ' + table + ' dengan filter saat ini?')) return;
-
-      try {
-        const res = await fetch('/admin/database/databases/' + encodeURIComponent(database) + '/tables/' + encodeURIComponent(table) + '/rows', {
-          method: 'DELETE',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(wherePayload),
-        });
-        const data = await res.json();
-        if (!data.success) {
-          showMessage('error', data.error || 'Delete failed');
-          return;
-        }
-        showMessage('success', 'Rows deleted: ' + (data.data.rowsAffected || 0));
-        await readRows();
-      } catch (err) {
-        showMessage('error', 'Delete failed: ' + err.message);
-      }
-    }
-
-    function renderRowsResult(result) {
-      const resultsContent = document.getElementById('resultsContent');
-      if (!result.rows || result.rows.length === 0) {
-        resultsContent.innerHTML = '<div class="text-gray-400">No rows found</div>';
-        return;
-      }
-
-      let html = '<div class="overflow-x-auto"><table class="w-full text-sm"><thead class="bg-gray-700"><tr>';
-      (result.columns || []).forEach((col) => {
-        html += '<th class="px-4 py-2 text-left">' + escapeHtml(col) + '</th>';
-      });
-      html += '</tr></thead><tbody>';
-      result.rows.forEach((row, i) => {
-        html += '<tr class="' + (i % 2 === 0 ? 'bg-gray-900' : 'bg-gray-800') + '">';
-        Object.values(row).forEach((val) => {
-          html += '<td class="px-4 py-2">' + (val !== null ? escapeHtml(val) : '<span class="text-gray-500">NULL</span>') + '</td>';
-        });
-        html += '</tr>';
-      });
-      html += '</tbody></table></div>';
-      html += '<div class="mt-4 text-gray-400">Rows returned: ' + result.rows.length + '</div>';
-      resultsContent.innerHTML = html;
-    }
-
-    async function executeQuery() {
-      const query = document.getElementById('sqlQuery').value;
-      const database = (document.getElementById('databaseName').value || 'global').trim() || 'global';
-      const resultsContent = document.getElementById('resultsContent');
-      
-      if (!query.trim()) {
-        resultsContent.innerHTML = '<div class="text-red-400">Please enter a query</div>';
-        return;
-      }
-      
-      resultsContent.innerHTML = '<div class="text-blue-400">Executing query...</div>';
-      
-      try {
-        const res = await fetch('/admin/database/query', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-          body: 'query=' + encodeURIComponent(query) + '&database=' + encodeURIComponent(database)
-        });
-        const data = await res.json();
-        
-        if (data.success) {
-          const result = data.data || {};
-          if (result.rows && result.rows.length > 0) {
-            renderRowsResult(result);
-          } else {
-            resultsContent.innerHTML = '<div class="text-green-400">Query executed successfully. Rows affected: ' + (result.rowsAffected || 0) + '</div>';
-          }
-        } else {
-          resultsContent.innerHTML = '<div class="text-red-400">Error: ' + data.error + '</div>';
-        }
-      } catch (err) {
-        resultsContent.innerHTML = '<div class="text-red-400">Error: ' + err.message + '</div>';
-      }
-    }
-
-    document.getElementById('databaseSelect').addEventListener('change', async () => {
-      const activeDb = getActiveDatabase();
-      document.getElementById('databaseName').value = activeDb;
-      await loadTables();
-    });
-
-    document.getElementById('tableSelect').addEventListener('change', async () => {
-      if (getActiveTable()) {
-        await readRows();
-      }
-    });
-
-    loadDatabases();
-  </script>
-</body>
-</html>`;
+    return renderDatabaseExplorerPage();
 }
 
 function getS3BrowserPage(buckets: S3Bucket[], selectedBucket: string, objects: S3Object[], error?: string): string {
-  const selectedBucketSafe = escapeHtml(selectedBucket);
-  const bucketOptions = buckets.map((bucket) => {
-    const safeName = escapeHtml(bucket.name);
-    const selected = bucket.name === selectedBucket ? "selected" : "";
-    return `<option value="${safeName}" ${selected}>${safeName}</option>`;
-  }).join("");
-
-    return `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>V8Box - S3 Browser</title>
-  <script src="https://cdn.tailwindcss.com"></script>
-</head>
-<body class="bg-gray-900 text-white">
-  <nav class="bg-gray-800 border-b border-gray-700 px-6 py-4">
-    <div class="flex justify-between items-center">
-      <h1 class="text-2xl font-bold text-purple-400">S3 Browser</h1>
-      <div class="space-x-4">
-        <a href="/admin" class="text-gray-400 hover:text-white">Workers</a>
-        <a href="/admin/pages" class="text-gray-400 hover:text-white">Pages</a>
-        <a href="/admin/database" class="text-gray-400 hover:text-white">Database</a>
-        <a href="/admin/s3" class="text-purple-400 hover:text-purple-300">S3 Browser</a>
-        <a href="/admin/logout" class="text-red-400 hover:text-red-300">Logout</a>
-      </div>
-    </div>
-  </nav>
-  
-  <div class="container mx-auto px-6 py-8">
-    <h2 class="text-2xl font-bold mb-6">Bucket Management</h2>
-
-    <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
-      <div class="bg-gray-800 rounded-lg p-4">
-        <label class="block text-sm text-gray-300 mb-2">Active Bucket</label>
-        <select id="bucketSelect" onchange="switchBucket()" class="w-full bg-gray-900 border border-gray-700 rounded px-3 py-2">
-          ${bucketOptions || '<option value="">No buckets available</option>'}
-        </select>
-      </div>
-      <div class="bg-gray-800 rounded-lg p-4">
-        <label class="block text-sm text-gray-300 mb-2">Create New Bucket</label>
-        <div class="flex gap-2">
-          <input id="newBucketName" type="text" placeholder="my-project-bucket" class="flex-1 bg-gray-900 border border-gray-700 rounded px-3 py-2">
-          <button onclick="createBucket()" class="bg-green-600 hover:bg-green-700 px-4 py-2 rounded">Create</button>
-        </div>
-      </div>
-    </div>
-
-    <div class="flex flex-wrap gap-2 mb-6">
-      <button onclick="renameBucket()" class="bg-yellow-600 hover:bg-yellow-700 px-4 py-2 rounded">Edit Bucket</button>
-      <button onclick="deleteBucket()" class="bg-red-600 hover:bg-red-700 px-4 py-2 rounded">Delete Bucket</button>
-    </div>
-
-    <div class="bg-gray-800 rounded-lg p-4 mb-6">
-      <label class="block text-sm text-gray-300 mb-2">Upload File ke Bucket Aktif</label>
-      <div class="grid grid-cols-1 md:grid-cols-3 gap-2">
-        <input id="uploadFile" type="file" class="bg-gray-900 border border-gray-700 rounded px-3 py-2">
-        <input id="uploadKey" type="text" placeholder="object key (opsional)" class="bg-gray-900 border border-gray-700 rounded px-3 py-2">
-        <button onclick="uploadObject()" class="bg-blue-600 hover:bg-blue-700 px-4 py-2 rounded">Upload</button>
-      </div>
-      <p class="text-xs text-gray-400 mt-2">Jika object key kosong, nama file akan dipakai.</p>
-    </div>
-
-    <h3 class="text-xl font-semibold mb-4">Active Bucket: ${selectedBucketSafe || "-"}</h3>
-    
-    ${error ? `<div class="bg-red-600 text-white px-4 py-3 rounded mb-6">Error: ${error}</div>` : ""}
-    
-    <div class="bg-gray-800 rounded-lg overflow-hidden">
-      <table class="w-full">
-        <thead class="bg-gray-700">
-          <tr>
-            <th class="px-6 py-3 text-left">Key</th>
-            <th class="px-6 py-3 text-left">Size</th>
-            <th class="px-6 py-3 text-left">Last Modified</th>
-            <th class="px-6 py-3 text-right">Actions</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${objects.length === 0 ?
-            '<tr><td colspan="4" class="px-6 py-8 text-center text-gray-400">No objects found in bucket</td></tr>' :
-            objects.map(obj => `
-              <tr class="border-t border-gray-700 hover:bg-gray-700/50">
-                <td class="px-6 py-4 font-mono text-sm">${escapeHtml(obj.key)}</td>
-                <td class="px-6 py-4">${(obj.size / 1024).toFixed(2)} KB</td>
-                <td class="px-6 py-4">${obj.lastModified ? new Date(obj.lastModified).toLocaleString() : "-"}</td>
-                <td class="px-6 py-4 text-right">
-                  <button onclick='deleteObject(${JSON.stringify(obj.key)})' class="text-red-400 hover:text-red-300">Delete</button>
-                </td>
-              </tr>
-            `).join("")}
-        </tbody>
-      </table>
-    </div>
-  </div>
-  
-  <script>
-    const activeBucket = ${JSON.stringify(selectedBucket)};
-
-    function switchBucket() {
-      const selected = document.getElementById('bucketSelect').value;
-      if (!selected) return;
-      location.href = '/admin/s3?bucket=' + encodeURIComponent(selected);
-    }
-
-    async function createBucket() {
-      const bucketName = document.getElementById('newBucketName').value.trim().toLowerCase();
-      if (!bucketName) {
-        alert('Bucket name is required');
-        return;
-      }
-
-      try {
-        const res = await fetch('/admin/s3/buckets', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-          body: 'bucketName=' + encodeURIComponent(bucketName)
-        });
-        const data = await res.json();
-        if (data.success) {
-          location.href = '/admin/s3?bucket=' + encodeURIComponent(bucketName);
-        } else {
-          alert('Error: ' + data.error);
-        }
-      } catch (err) {
-        alert('Error: ' + err.message);
-      }
-    }
-
-    async function renameBucket() {
-      if (!activeBucket) {
-        alert('No active bucket selected');
-        return;
-      }
-
-      const newName = prompt('Rename bucket ' + activeBucket + ' to:', activeBucket);
-      if (!newName || newName.trim().toLowerCase() === activeBucket) return;
-
-      try {
-        const res = await fetch('/admin/s3/buckets/' + encodeURIComponent(activeBucket), {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-          body: 'newName=' + encodeURIComponent(newName.trim().toLowerCase())
-        });
-        const data = await res.json();
-        if (data.success) {
-          location.href = '/admin/s3?bucket=' + encodeURIComponent(newName.trim().toLowerCase());
-        } else {
-          alert('Error: ' + data.error);
-        }
-      } catch (err) {
-        alert('Error: ' + err.message);
-      }
-    }
-
-    async function deleteBucket() {
-      if (!activeBucket) {
-        alert('No active bucket selected');
-        return;
-      }
-
-      if (!confirm('Delete bucket ' + activeBucket + ' and all objects inside it?')) return;
-
-      try {
-        const res = await fetch('/admin/s3/buckets/' + encodeURIComponent(activeBucket), { method: 'DELETE' });
-        const data = await res.json();
-        if (data.success) {
-          location.href = '/admin/s3';
-        } else {
-          alert('Error: ' + data.error);
-        }
-      } catch (err) {
-        alert('Error: ' + err.message);
-      }
-    }
-
-    async function deleteObject(key) {
-      if (!activeBucket) {
-        alert('No active bucket selected');
-        return;
-      }
-
-      if (!confirm('Delete object: ' + key + '?')) return;
-      try {
-        const res = await fetch('/admin/s3/object/' + encodeURIComponent(key) + '?bucket=' + encodeURIComponent(activeBucket), { method: 'DELETE' });
-        const data = await res.json();
-        if (data.success) {
-          location.reload();
-        } else {
-          alert('Error: ' + data.error);
-        }
-      } catch (err) {
-        alert('Error: ' + err.message);
-      }
-    }
-
-    async function uploadObject() {
-      if (!activeBucket) {
-        alert('No active bucket selected');
-        return;
-      }
-
-      const fileInput = document.getElementById('uploadFile');
-      const keyInput = document.getElementById('uploadKey');
-      const file = fileInput.files && fileInput.files[0];
-
-      if (!file) {
-        alert('Pilih file terlebih dahulu');
-        return;
-      }
-
-      const formData = new FormData();
-      formData.append('bucket', activeBucket);
-      formData.append('file', file);
-      if (keyInput.value.trim()) {
-        formData.append('key', keyInput.value.trim());
-      }
-
-      try {
-        const res = await fetch('/admin/s3/object', {
-          method: 'POST',
-          body: formData,
-        });
-        const data = await res.json();
-        if (data.success) {
-          location.reload();
-        } else {
-          alert('Error: ' + data.error);
-        }
-      } catch (err) {
-        alert('Error: ' + err.message);
-      }
-    }
-  </script>
-</body>
-</html>`;
+    return renderS3BrowserPage(buckets, selectedBucket, objects, error);
 }
 
 // ============================================================================
@@ -3072,9 +2711,9 @@ function getS3BrowserPage(buckets: S3Bucket[], selectedBucket: string, objects: 
 
 console.log(`🚀 V8Box Server starting on port ${config.port}...`);
 console.log(`📦 Services initialized:`);
-console.log(`   - LibSQL: ${config.libsqlUrl}`);
-console.log(`   - Valkey: ${config.valkeyUrl}`);
-console.log(`   - S3: ${config.s3Endpoint}`);
+console.log(`   - Database: ${liteMode ? "local SQLite" : "configured LibSQL"}`);
+console.log(`   - Cache: ${liteMode ? "local SQLite" : "configured Valkey"}`);
+console.log(`   - Storage: ${liteMode ? "local filesystem" : "configured S3"}`);
 console.log(`     • Default bucket: ${config.s3DefaultBucket}`);
 console.log(`     • Projects bucket: ${config.s3ProjectsBucket}`);
 console.log(`     • Functions bucket: ${config.s3FunctionsBucket}`);
@@ -3088,8 +2727,64 @@ if (isLocalhostMode) {
   console.log(`   - API: http://api.${config.domain}:${config.port}/run/:func`);
   console.log(`   - Pages: http://*.${config.domain}:${config.port}`);
 }
-serve({
-  fetch: app.fetch,
-  port: config.port,
-  hostname: "0.0.0.0",
-});
+
+
+if(Deno.env.get("V8BOX_ENABLE_ACTOR_ALARMS")==="true"){
+ let busy=false;
+ setInterval(async()=>{
+  if(busy)return;busy=true;
+  try{
+   let dispatched=0;
+   for(const due of doStore.getDueAlarms()){
+    if(dispatched>=20)break;
+    const owner=bindingRegistry.list().find(r=>r.enabled&&r.runtime==="workerd"&&r.bindings.some(b=>b.type==="DURABLE_OBJECT"&&b.target===due.namespace));
+    const binding=owner?.bindings.find(b=>b.type==="DURABLE_OBJECT"&&b.target===due.namespace);
+    if(!owner||!binding)continue;
+    try{checkData(owner.projectId,binding);if(!owns(projectStore,owner.projectId,"workers",owner.workerName))continue;}catch{continue;}
+    dispatched++;
+    await doStore.runSerialized(due.namespace,due.objectId,async()=>{
+     if(doStore.getAlarm(due.namespace,due.objectId)!==due.scheduledAt)return;
+     const event:ActorEvent={kind:"alarm",binding:binding.name,objectId:due.objectId,className:binding.className!,scheduledTime:due.scheduledAt};
+     let ok=false;try{ok=(await executeWorker(owner.workerName,new Request("http://localhost/actor-alarm",{method:"POST"}),event)).ok;}catch{/* retry */}
+     if(ok)doStore.clearAlarmIf(due.namespace,due.objectId,due.scheduledAt);
+     else if(doStore.getAlarm(due.namespace,due.objectId)===due.scheduledAt)doStore.setAlarm(due.namespace,due.objectId,Date.now()+30000);
+    });
+   }
+  }finally{busy=false;}
+ },1000);
+}
+if(Deno.env.get("V8BOX_ENABLE_QUEUE_CONSUMERS")==="true"){
+    let tickRunning=false;
+    setInterval(async()=>{
+      if(tickRunning)return;tickRunning=true;
+      try{for(const binding of bindingRegistry.list()){
+        if(!binding.enabled||binding.runtime!=="workerd"||!owns(projectStore,binding.projectId,"workers",binding.workerName))continue;
+        for(const queue of binding.queueConsumers||[]){
+          try{checkData(binding.projectId,{name:"QUEUE",type:"QUEUE",target:queue});}catch{continue;}
+          const messages=queueStore.pull(queue,{batchSize:10,leaseMs:30000});if(!messages.length)continue;
+          let decisions:Record<string,string>={};let succeeded=false;
+          try{
+            const response=await executeWorker(binding.workerName,new Request("http://localhost/queue-event",{method:"POST"}),{kind:"queue",queue,messages:messages.map(m=>({id:m.id,body:m.body,attempts:m.attempts,timestamp:m.createdAt??Date.now()}))});
+            if(response.ok){decisions=await response.json();succeeded=true;}
+          }catch{/* retry on failure */}
+          for(const m of messages)try{if(succeeded&&decisions[m.id]!=="retry")queueStore.ack(m.id,m.leaseToken);else queueStore.nack(m.id,1000,m.leaseToken);}catch{/* expired lease recovers automatically */}
+        }
+      }}finally{tickRunning=false;}
+    },1000);
+}
+if (Deno.env.get("V8BOX_ENABLE_CRON") === "true") {
+    setInterval(() => {
+        const now = new Date();
+        for (const job of cronRegistry.getDueSchedules(now)) {
+            if (!cronRegistry.claim(job.id, now)) continue;
+            const name = job.workerName.replace(/\.ts$/, "");
+            if (["query", "upload"].includes(name)) { cronRegistry.markResult(job.id, "error"); continue; }
+            const runtime=bindingRegistry.getWorkerBindings(name);
+            void executeWorker(name, new Request(`http://localhost/run/${name}`, {
+                method: "POST", headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ scheduledTime: now.toISOString(), cron: job.expression }),
+            }), runtime?.runtime==="workerd"&&runtime.cronMode==="scheduled"?{kind:"scheduled",scheduledTime:now.getTime(),cron:job.expression}:undefined).then(r => cronRegistry.markResult(job.id, r.ok ? "success" : "error")).catch(() => cronRegistry.markResult(job.id, "error"));
+        }
+    }, 5000);
+}
+Deno.serve({ port: config.port }, app.fetch);

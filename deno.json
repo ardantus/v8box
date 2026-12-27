@@ -1,0 +1,16 @@
+{
+  "nodeModulesDir": "manual",
+  "lock": false,
+  "tasks": {
+    "dev": "npm run dev",
+    "start": "npm start",
+    "test": "npm test",
+    "test:db-ui": "bash scripts/test-db-ui.sh",
+    "test:db-ui:full": "docker compose restart v8box && bash scripts/test-db-ui.sh",
+    "test:db-ui:ci": "bash scripts/test-db-ui-ci.sh"
+  },
+  "compilerOptions": {
+    "lib": ["deno.window", "dom"],
+    "strict": true
+  }
+}

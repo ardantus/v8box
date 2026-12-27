@@ -3,11 +3,10 @@
 export default async function handler({ db, cache, s3 }, params) {
     try {
         const { filename, content } = params;
-        const getEnv = (k: string) => (typeof Deno !== "undefined" ? Deno.env.get(k) : process.env[k]);
         const bucket = params.bucket ||
-            getEnv("S3_FUNCTIONS_BUCKET") ||
-            getEnv("S3_DEFAULT_BUCKET") ||
-            getEnv("S3_BUCKET") ||
+            Deno.env.get("S3_FUNCTIONS_BUCKET") ||
+            Deno.env.get("S3_DEFAULT_BUCKET") ||
+            Deno.env.get("S3_BUCKET") ||
             "v8box";
 
         if (!filename || !content) {

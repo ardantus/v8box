@@ -1,4 +1,5 @@
 # V8Box Deployment Guide
+> Current installation and readiness: see [Private Edition deployment](docs/PRIVATE-EDITION-DEPLOYMENT.md) and [implementation status](docs/IMPLEMENTATION-STATUS.md). Historical Deno 1 and installer commands below are superseded.
 
 ## 🎯 Deployment Modes
 

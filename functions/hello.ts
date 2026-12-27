@@ -7,8 +7,8 @@ import type { ServiceContext } from "../types.ts";
 export default async function handler({ db, cache, s3 }: ServiceContext, params: Record<string, unknown> = {}) {
     try {
         // 1) Ambil counter pengunjung dari cache
-        const rawCount = await cache.get("visitor_count");
-        let count = rawCount ? parseInt(rawCount) : 0;
+        let count = await cache.get("visitor_count");
+        count = count ? parseInt(count) : 0;
         count++;
 
         // 2) Simpan lagi counter terbaru ke cache
