@@ -6,7 +6,7 @@ import path from "node:path";
 import { KVStore } from "../core/kv.ts";
 import { DurableQueueStore } from "../core/queues.ts";
 import { DurableObjectStore } from "../core/durable_objects.ts";
-import { canAccessControlPlane, tokenAllowsRoute, isAllowedAdminHost, isSameOriginMutation } from "../core/access.ts";
+import { canAccessControlPlane, tokenAllowsRoute, isAllowedAdminHost, isPathModeHost, isSameOriginMutation } from "../core/access.ts";
 import { CloudflareIntegrationManager } from "../core/cloudflare.ts";
 import { CronRegistry, isValidCronExpression } from "../core/cron.ts";
 import { WorkerdRuntimeManager } from "../core/runtime.ts";
@@ -20,6 +20,13 @@ test("only owner has control-plane access; scoped project token cannot access gl
   assert.equal(tokenAllowsRoute(t,"GET","/admin/api/projects/p2"),false);
   assert.equal(tokenAllowsRoute(t,"GET","/admin/api/projects/p1"),true);
   assert.equal(isAllowedAdminHost("app.example.com","example.com"), false);
+  assert.equal(isAllowedAdminHost("example.com","example.com"), true);
+  assert.equal(isAllowedAdminHost("www.example.com","example.com"), true);
+  assert.equal(isAllowedAdminHost("admin.example.com","example.com"), true);
+  assert.equal(isPathModeHost("example.com","example.com"), true);
+  assert.equal(isPathModeHost("www.example.com","example.com"), true);
+  assert.equal(isPathModeHost("admin.example.com","example.com"), false);
+  assert.equal(isPathModeHost("site.example.com","example.com"), false);
   assert.equal(isSameOriginMutation("POST","https://other.example.com","admin.example.com","same-site"),false);
 });
 

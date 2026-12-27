@@ -7,9 +7,9 @@ services:
       - .:/app
       - v8box-lite-node-modules:/app/node_modules
     ports:
-      - "${V8BOX_BIND_ADDRESS:-127.0.0.1}:8080:8000"
+      - "${V8BOX_BIND_ADDRESS:-127.0.0.1}:${V8BOX_HOST_PORT:-8080}:8000"
     environment:
-      - DOMAIN=localhost
+      - DOMAIN=${DOMAIN:-localhost}
       - PORT=8000
       - V8BOX_PROFILE=lite
       - ADMIN_PASSWORD=${ADMIN_PASSWORD:?Set a strong ADMIN_PASSWORD}

@@ -18,10 +18,23 @@ export function tokenAllowsRoute(token: Pick<ApiTokenRecord, "scopes" | "project
   return false;
 }
 
+export function requestHostname(host: string): string {
+  return host.toLowerCase().replace(/:\d+$/, "");
+}
+
+/** Apex, www, and loopback use subdirectory routes; other hosts keep subdomain routing. */
+export function isPathModeHost(host: string, domain: string): boolean {
+  const hostname = requestHostname(host);
+  const d = domain.toLowerCase();
+  if (d === "localhost") return ["localhost", "admin.localhost", "127.0.0.1", "[::1]"].includes(hostname);
+  return hostname === d || hostname === `www.${d}` || hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]";
+}
+
 export function isAllowedAdminHost(host: string, domain: string): boolean {
-  const hostname = host.toLowerCase().replace(/:\d+$/, "");
-  if (domain === "localhost") return ["localhost", "admin.localhost", "127.0.0.1", "[::1]"].includes(hostname);
-  return hostname === `admin.${domain.toLowerCase()}`;
+  const hostname = requestHostname(host);
+  const d = domain.toLowerCase();
+  if (isPathModeHost(hostname, d)) return true;
+  return hostname === `admin.${d}`;
 }
 
 export function isSameOriginMutation(method: string, origin: string | undefined, host: string, fetchSite: string | undefined): boolean {

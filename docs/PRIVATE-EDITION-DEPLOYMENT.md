@@ -13,6 +13,7 @@ export V8BOX_PROFILE=lite DOMAIN=localhost PORT=8000
 npm start
 ```
 Open http://localhost:8000/admin/login. Lite uses actual SQLite/local filesystem, not a silent fallback for failed Standard services.
+When `DOMAIN` is a public name such as `lokal.my.id`, subdirectory routes work on the apex and `www` hosts (`/admin`, `/run/:func`, `/pages/:project`). Subdomain hosts `admin.`, `api.`, and `project.` remain available when those names resolve.
 
 ## Standard
 Use `bash install.sh standard` or `docker compose -f docker-compose.yml up -d --build`. Existing libsql, Valkey and SeaweedFS volumes remain unchanged. Verify /ready before login. The bundled Caddy config is HTTP; configure trusted TLS separately before exposing outside a private network. Do not change existing encryption master key.

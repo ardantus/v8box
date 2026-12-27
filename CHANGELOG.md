@@ -2,6 +2,10 @@
 
 All notable changes to V8Box are documented in this file.
 
+## [0.2.2-dev] - 2026-12-27
+
+- Admin, worker, and Pages can be reached on the apex domain and `www` through subdirectory routes, while `admin.`, `api.`, and project subdomains keep the existing host routing.
+
 ## [0.2.2-dev] - 2026-12-26
 
 - Real Workerd service bridge for a documented subset of D1, R2, KV, Queue, and persistent actors. Per-invocation scoped capabilities; D1 uses bounded dedicated SQLite subprocesses.

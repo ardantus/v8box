@@ -63,7 +63,7 @@ import { UserStore } from "./core/users.ts";
 import type { UserRole } from "./core/users.ts";
 import { CloudflareIntegrationManager } from "./core/cloudflare.ts";
 import type { DeploymentMode } from "./core/cloudflare.ts";
-import { canAccessControlPlane, tokenAllowsRoute, isAllowedAdminHost, isSameOriginMutation } from "./core/access.ts";
+import { canAccessControlPlane, tokenAllowsRoute, isAllowedAdminHost, isPathModeHost, isSameOriginMutation } from "./core/access.ts";
 import { LiteSql, LiteCache, LiteS3 } from "./core/lite-services.ts";
 import { KVStore } from "./core/kv.ts";
 import { snapshotPages, installPages, serveStaticPage } from "./core/pages-runtime.ts";
@@ -128,16 +128,17 @@ if (!config.adminPassword || (!config.adminPassword.startsWith("scrypt$") &&
 }
 if (!Number.isInteger(config.port) || config.port < 1 || config.port > 65535) throw new Error("Invalid PORT");
 
-  function getWorkerBaseUrl(): string {
-    if (isLocalhostMode) {
-      return `http://localhost:${config.port}`;
+  function getWorkerBaseUrl(host = ""): string {
+    if (isLocalhostMode || isPathModeHost(host, config.domain)) {
+      return host ? `http://${host}` : `http://localhost:${config.port}`;
     }
     return `http://api.${config.domain}:${config.port}`;
   }
 
-  function getProjectBaseUrl(projectName: string): string {
-    if (isLocalhostMode) {
-      return `http://localhost:${config.port}/pages/${projectName}`;
+  function getProjectBaseUrl(projectName: string, host = ""): string {
+    if (isLocalhostMode || isPathModeHost(host, config.domain)) {
+      const origin = host ? `http://${host}` : `http://localhost:${config.port}`;
+      return `${origin}/pages/${projectName}`;
     }
     return `http://${projectName}.${config.domain}:${config.port}`;
   }
@@ -674,7 +675,7 @@ app.get("/ready", async (c) => {
     const ready = checks.every(r => r.status === "fulfilled");
     return c.json({ status: ready ? "ready" : "unavailable", profile: liteMode ? "lite" : "standard" }, ready ? 200 : 503);
 });
-app.get("/", (c) => isLocalhostMode ? c.redirect("/admin") : c.notFound());
+app.get("/", (c) => isPathModeHost(c.req.header("host") || "", config.domain) ? c.redirect("/admin") : c.notFound());
 app.get("/admin/login", (c) => isAllowedAdminHost(c.req.header("host") || "", config.domain) ? c.html(getLoginPage()) : c.notFound());
 app.post("/admin/login", adminAuth, (c) => c.redirect("/admin"));
 
@@ -782,7 +783,7 @@ app.post("/admin/api/projects/:id/resources", adminAuth, async (c) => {
 app.get("/admin", adminAuth, async (c) => {
     const subdomain = c.get("subdomain");
     const hostname = c.get("hostname") || "";
-    if (!isLocalhostMode && subdomain !== "admin") {
+    if (!isPathModeHost(hostname, config.domain) && subdomain !== "admin") {
         return c.text("Access admin via admin.domain.tld", 400);
     }
 
@@ -836,11 +837,11 @@ app.get("/admin", adminAuth, async (c) => {
     }
 
     const dashboardServices = [
-        { name: "Worker Runtime", engine: "Deno V8", endpoint: getWorkerBaseUrl(), status: "Connected" as const },
+        { name: "Worker Runtime", engine: "Deno V8", endpoint: getWorkerBaseUrl(hostname), status: "Connected" as const },
         { name: "SQL Database", engine: liteMode ? "SQLite (Lite)" : "LibSQL", endpoint: liteMode ? "Local SQLite" : config.libsqlUrl, status: databasesCount !== null ? "Connected" as const : "Not Connected" as const },
         { name: "Object Storage", engine: liteMode ? "Local filesystem (Lite)" : "SeaweedFS S3", endpoint: liteMode ? "Local buckets" : config.s3Endpoint, status: bucketsCount !== null ? "Connected" as const : "Not Connected" as const },
         { name: "Cache", engine: liteMode ? "SQLite (Lite)" : "Valkey", endpoint: liteMode ? "Local SQLite" : config.valkeyUrl, status: "Configured" as const },
-        { name: "Gateway", engine: isLocalhostMode ? "Direct Localhost" : "Caddy Reverse Proxy", endpoint: isLocalhostMode ? `http://localhost:${config.port}` : `https://${config.domain}`, status: "Configured" as const },
+        { name: "Gateway", engine: isPathModeHost(hostname, config.domain) ? "Path host" : "Subdomain host", endpoint: isPathModeHost(hostname, config.domain) ? (config.domain === "localhost" ? `http://localhost:${config.port}` : `https://${config.domain}`) : `https://${config.domain}`, status: "Configured" as const },
     ];
 
     return c.html(renderDashboardOverviewPage({
@@ -850,7 +851,7 @@ app.get("/admin", adminAuth, async (c) => {
         bucketsCount,
         recentLogs: recentLogs.slice(-12),
         services: dashboardServices,
-        workerBaseUrl: getWorkerBaseUrl(),
+        workerBaseUrl: getWorkerBaseUrl(hostname),
         hostname,
     }));
 });
@@ -874,7 +875,7 @@ app.get("/admin/workers", adminAuth, async (c) => {
     } catch {
         // Directory doesn't exist or empty
     }
-    return c.html(renderWorkersListPage(workers, getWorkerBaseUrl(), hostname));
+    return c.html(renderWorkersListPage(workers, getWorkerBaseUrl(hostname), hostname));
 });
 
 // Service Catalog (Read-only)
@@ -1473,7 +1474,7 @@ app.get("/admin/worker/:name", adminAuth, async (c) => {
 
     const logs = await readLastLogs(name.replace(".ts", ""));
 
-    return c.html(getWorkerEditorPage(name, code, logs));
+    return c.html(getWorkerEditorPage(name, code, logs, c.req.header("host") || ""));
 });
 
 // Save Worker Code
@@ -1547,7 +1548,7 @@ app.get("/admin/pages", adminAuth, async (c) => {
         // Directory doesn't exist
     }
 
-    return c.html(getPagesManagerPage(projects));
+    return c.html(getPagesManagerPage(projects, c.req.header("host") || ""));
 });
 
 // Upload & Auto-Unzip Pages
@@ -2632,7 +2633,7 @@ async function executeWorker(funcName: string, request: Request, event?:unknown,
 }
 app.all("/run/:func", async (c) => {
     const subdomain = c.get("subdomain");
-    if (!isLocalhostMode && subdomain !== "api" && !(subdomain === "admin" && ["query", "upload"].includes(c.req.param("func"))))
+    if (!isPathModeHost(c.req.header("host") || "", config.domain) && subdomain !== "api" && !(subdomain === "admin" && ["query", "upload"].includes(c.req.param("func"))))
         return c.json({ success: false, error: "Access workers via api domain" }, 400);
     return executeWorker(c.req.param("func"), c.req.raw);
 });
@@ -2647,7 +2648,7 @@ async function serveProjectFile(c: Context, projectName: string, requestPath: st
 }
 
 app.get("/pages/:project", async (c) => {
-  if (!isLocalhostMode) {
+  if (!isPathModeHost(c.req.header("host") || "", config.domain)) {
     return c.notFound();
   }
 
@@ -2656,7 +2657,7 @@ app.get("/pages/:project", async (c) => {
 });
 
 app.get("/pages/:project/*", async (c) => {
-  if (!isLocalhostMode) {
+  if (!isPathModeHost(c.req.header("host") || "", config.domain)) {
     return c.notFound();
   }
 
@@ -2667,7 +2668,7 @@ app.get("/pages/:project/*", async (c) => {
 
 app.all("/*", async (c) => {
   const host = c.req.header("host") || "";
-  if (isLocalhostMode || !host.toLowerCase().replace(/:\d+$/,"").endsWith("."+config.domain.toLowerCase()) || !["GET","HEAD"].includes(c.req.method)) {
+  if (isPathModeHost(host, config.domain) || !host.toLowerCase().replace(/:\d+$/,"").endsWith("."+config.domain.toLowerCase()) || !["GET","HEAD"].includes(c.req.method)) {
     return c.notFound();
   }
 
@@ -2689,12 +2690,12 @@ function getLoginPage(error?: string): string {
     return renderLoginPage(error, config.domain === "localhost" ? `localhost:${config.port}` : config.domain);
 }
 
-function getWorkerEditorPage(name: string, code: string, logs: string[]): string {
-    return renderWorkerEditorPage(name, code, logs, isLocalhostMode, config.domain, config.port);
+function getWorkerEditorPage(name: string, code: string, logs: string[], host = ""): string {
+    return renderWorkerEditorPage(name, code, logs, isLocalhostMode || isPathModeHost(host, config.domain), config.domain, config.port);
 }
 
-function getPagesManagerPage(projects: PageProject[]): string {
-    return renderPagesManagerPage(projects, getProjectBaseUrl);
+function getPagesManagerPage(projects: PageProject[], host = ""): string {
+    return renderPagesManagerPage(projects, (projectName) => getProjectBaseUrl(projectName, host));
 }
 
 function getDatabaseExplorerPage(): string {
@@ -2723,9 +2724,12 @@ if (isLocalhostMode) {
   console.log(`   - API: http://localhost:${config.port}/run/:func`);
   console.log(`   - Pages: http://localhost:${config.port}/pages/:project`);
 } else {
-  console.log(`   - Admin: http://admin.${config.domain}:${config.port}`);
-  console.log(`   - API: http://api.${config.domain}:${config.port}/run/:func`);
-  console.log(`   - Pages: http://*.${config.domain}:${config.port}`);
+  console.log(`   - Admin path: http://${config.domain}:${config.port}/admin`);
+  console.log(`   - Admin subdomain: http://admin.${config.domain}:${config.port}`);
+  console.log(`   - API path: http://${config.domain}:${config.port}/run/:func`);
+  console.log(`   - API subdomain: http://api.${config.domain}:${config.port}/run/:func`);
+  console.log(`   - Pages path: http://${config.domain}:${config.port}/pages/:project`);
+  console.log(`   - Pages subdomain: http://*.${config.domain}:${config.port}`);
 }
 
 
