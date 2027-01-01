@@ -59,7 +59,10 @@ export class DurableQueueStore {
       return {id:r.id,queue:r.queue,body:typeof body==="string"?body:JSON.stringify(body),status:r.status,createdAt:new Date(r.created_at).toISOString()};
     });
   }
-  delete(id: string): boolean { return Number(this.db.prepare("DELETE FROM queue_messages WHERE id=? AND status!='leased'").run(id).changes)>0; }
+  delete(id: string, force = false): boolean {
+    const sql = force ? "DELETE FROM queue_messages WHERE id=?" : "DELETE FROM queue_messages WHERE id=? AND status!='leased'";
+    return Number(this.db.prepare(sql).run(id).changes) > 0;
+  }
   private ownsLease(id: string, token: string): boolean {
     return !!this.db.prepare("SELECT 1 FROM queue_messages WHERE id=? AND status='leased' AND lease_token=? AND visible_at>?").get(id,token,Date.now());
   }

@@ -1455,7 +1455,7 @@ app.post("/admin/api/queues/:id/nack", adminAuth, async (c) => {
     } catch(e) { return c.json({ success: false, error: String(e) }, 409); }
 });
 app.delete("/admin/api/queues/:id", adminAuth, (c) => {
-    if (!queueStore.delete(c.req.param("id"))) return c.json({ success: false, error: "Message missing or leased" }, 409);
+    if (!queueStore.delete(c.req.param("id"), true)) return c.json({ success: false, error: "Message not found" }, 404);
     return c.json<ApiResponse>({ success: true });
 });
 app.get("/admin/api/kv", adminAuth, (c) => c.json({ success: true, data: kvStore.listEntries() }));
