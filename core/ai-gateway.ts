@@ -10,6 +10,8 @@ export type AiProviderKind =
   | "anthropic"
   | "gemini"
   | "cloudflare-workers-ai"
+  | "yetaai"
+  | "vllm"
   | "ollama"
   | "llama.cpp"
   | "tokenharbor"
@@ -165,6 +167,111 @@ export class AiGatewayService {
     return this.models.slice();
   }
 
+  deleteProvider(id: string): boolean {
+    const idx = this.providers.findIndex((p) => p.id === id);
+    if (idx === -1) return false;
+    this.providers.splice(idx, 1);
+    this.models = this.models.filter((m) => m.providerId !== id);
+    this.save();
+    return true;
+  }
+
+  deleteModel(alias: string): boolean {
+    const idx = this.models.findIndex((m) => m.alias === alias);
+    if (idx === -1) return false;
+    this.models.splice(idx, 1);
+    this.save();
+    return true;
+  }
+
+  rotateApiKey(id: string, newApiKey: string): boolean {
+    const p = this.providers.find((x) => x.id === id);
+    if (!p || !newApiKey) return false;
+    p.apiKeyEnc = encryptKey(newApiKey, this.masterKey);
+    this.save();
+    return true;
+  }
+
+  migrateFromLegacy(legacyProviders: Array<{
+    id: string;
+    name: string;
+    provider: string;
+    baseUrl: string;
+    defaultModel: string;
+    enabled?: boolean;
+    accountId?: string;
+    apiKey?: string;
+  }>): number {
+    let migrated = 0;
+    const validKinds: AiProviderKind[] = [
+      "openai", "openrouter", "anthropic", "gemini", "cloudflare-workers-ai",
+      "yetaai", "vllm", "ollama", "llama.cpp", "tokenharbor", "custom-openai",
+    ];
+    for (const lp of legacyProviders) {
+      if (this.providers.some((p) => p.id === lp.id)) continue;
+      const kind: AiProviderKind = validKinds.includes(lp.provider as AiProviderKind)
+        ? (lp.provider as AiProviderKind)
+        : "custom-openai";
+      if (kind === "cloudflare-workers-ai" && !lp.accountId) continue;
+      this.upsertProvider({
+        id: lp.id,
+        name: lp.name,
+        kind,
+        baseUrl: lp.baseUrl,
+        accountId: lp.accountId,
+        enabled: lp.enabled ?? true,
+        apiKey: lp.apiKey,
+      });
+      if (lp.defaultModel && !this.models.some((m) => m.alias === lp.defaultModel)) {
+        this.upsertModel({
+          alias: lp.defaultModel,
+          providerId: lp.id,
+          upstreamModel: lp.defaultModel,
+          capabilities: ["chat", "stream"],
+        });
+      }
+      migrated++;
+    }
+    return migrated;
+  }
+
+  async checkHealth(id: string): Promise<{ ok: boolean; status: number; latencyMs: number; error?: string }> {
+    const provider = this.providers.find((p) => p.id === id);
+    if (!provider) return { ok: false, status: 404, latencyMs: 0, error: "Provider not found" };
+    if (!provider.enabled) return { ok: false, status: 503, latencyMs: 0, error: "Provider disabled" };
+    const start = Date.now();
+    try {
+      const url = provider.kind === "ollama" ? `${provider.baseUrl}/api/tags` : `${provider.baseUrl}/v1/models`;
+      const headers: Record<string, string> = {};
+      if (provider.apiKeyEnc) headers["Authorization"] = `Bearer ${decryptKey(provider.apiKeyEnc, this.masterKey)}`;
+      const resp = await safeFetch(url, { method: "GET", headers }, this.buildEgressPolicy(provider, 8_000));
+      return { ok: resp.ok, status: resp.status, latencyMs: Date.now() - start, error: resp.ok ? undefined : `HTTP ${resp.status}` };
+    } catch (err) {
+      return { ok: false, status: 502, latencyMs: Date.now() - start, error: redactSecrets(err instanceof Error ? err.message : String(err)) };
+    }
+  }
+
+  async discoverModels(id: string): Promise<{ ok: boolean; models: string[]; error?: string }> {
+    const provider = this.providers.find((p) => p.id === id);
+    if (!provider) return { ok: false, models: [], error: "Provider not found" };
+    try {
+      const url = provider.kind === "ollama" ? `${provider.baseUrl}/api/tags` : `${provider.baseUrl}/v1/models`;
+      const headers: Record<string, string> = {};
+      if (provider.apiKeyEnc) headers["Authorization"] = `Bearer ${decryptKey(provider.apiKeyEnc, this.masterKey)}`;
+      const resp = await safeFetch(url, { method: "GET", headers }, this.buildEgressPolicy(provider, 10_000));
+      if (!resp.ok) return { ok: false, models: [], error: `HTTP ${resp.status}` };
+      const data = await resp.json() as { data?: Array<{ id?: string }>; models?: Array<{ name?: string }> };
+      const models = Array.isArray(data.data)
+        ? data.data.map((m) => String(m.id || "")).filter(Boolean)
+        : Array.isArray(data.models)
+          ? data.models.map((m) => String(m.name || "")).filter(Boolean)
+          : [];
+      return { ok: true, models };
+    } catch (err) {
+      return { ok: false, models: [], error: redactSecrets(err instanceof Error ? err.message : String(err)) };
+    }
+  }
+
   listUsage(projectId?: string, limit = 100): AiUsageEvent[] {
     return this.usage.filter((u) => !projectId || u.projectId === projectId).slice(-limit).reverse();
   }
@@ -202,20 +309,50 @@ export class AiGatewayService {
       if (!provider.enabled) return { ok: false, status: 503, error: `AI provider ${provider.name} is disabled`, providerId: provider.id, fallbackUsed };
 
       const start = Date.now();
-      const endpoint = cap === "embeddings"
-        ? `${provider.baseUrl}/v1/embeddings`
-        : `${provider.baseUrl}/v1/chat/completions`;
       const headers: Record<string, string> = { "Content-Type": "application/json" };
-      if (provider.apiKeyEnc) {
-        headers["Authorization"] = `Bearer ${decryptKey(provider.apiKeyEnc, this.masterKey)}`;
+      const apiKey = provider.apiKeyEnc ? decryptKey(provider.apiKeyEnc, this.masterKey) : undefined;
+      let endpoint: string;
+      let body: Record<string, unknown>;
+
+      if (provider.kind === "cloudflare-workers-ai") {
+        endpoint = `${provider.baseUrl}/client/v4/accounts/${provider.accountId}/ai/run/${m.upstreamModel}`;
+        if (apiKey) headers["Authorization"] = `Bearer ${apiKey}`;
+        body = cap === "embeddings"
+          ? { text: input.input ?? input.prompt ?? "" }
+          : { messages: input.messages || [{ role: "user", content: input.prompt || "" }], stream: Boolean(input.stream) };
+      } else if (provider.kind === "anthropic") {
+        endpoint = `${provider.baseUrl}/v1/messages`;
+        if (apiKey) headers["x-api-key"] = apiKey;
+        headers["anthropic-version"] = "2023-06-01";
+        body = {
+          model: m.upstreamModel,
+          max_tokens: 1024,
+          messages: input.messages || [{ role: "user", content: input.prompt || "" }],
+          stream: Boolean(input.stream),
+        };
+      } else if (provider.kind === "gemini") {
+        endpoint = `${provider.baseUrl}/v1beta/models/${m.upstreamModel}:generateContent`;
+        if (apiKey) headers["x-goog-api-key"] = apiKey;
+        const msgs = input.messages || [{ role: "user", content: input.prompt || "" }];
+        body = {
+          contents: msgs.map((msg) => ({
+            role: msg.role === "assistant" ? "model" : "user",
+            parts: [{ text: msg.content }],
+          })),
+        };
+      } else {
+        endpoint = cap === "embeddings"
+          ? `${provider.baseUrl}/v1/embeddings`
+          : `${provider.baseUrl}/v1/chat/completions`;
+        if (apiKey) headers["Authorization"] = `Bearer ${apiKey}`;
+        body = cap === "embeddings"
+          ? { model: m.upstreamModel, input: input.input ?? input.prompt ?? "" }
+          : {
+              model: m.upstreamModel,
+              messages: input.messages || [{ role: "user", content: input.prompt || "" }],
+              stream: Boolean(input.stream),
+            };
       }
-      const body = cap === "embeddings"
-        ? { model: m.upstreamModel, input: input.input ?? input.prompt ?? "" }
-        : {
-            model: m.upstreamModel,
-            messages: input.messages || [{ role: "user", content: input.prompt || "" }],
-            stream: Boolean(input.stream),
-          };
 
       try {
         const resp = await safeFetch(
@@ -285,7 +422,13 @@ export class AiGatewayService {
     if (primary.ok) return primary;
     if ((options?.allowFallback ?? true) && model.fallbackAlias) {
       const fbModel = this.models.find((m) => m.alias === model.fallbackAlias);
-      if (fbModel) return attempt(fbModel, true);
+      if (
+        fbModel &&
+        fbModel.capabilities.includes(cap) &&
+        (!fbModel.allowedProjects || fbModel.allowedProjects.length === 0 || fbModel.allowedProjects.includes(projectId))
+      ) {
+        return attempt(fbModel, true);
+      }
     }
     return primary;
   }

@@ -25,6 +25,8 @@ export interface RateLimitRule {
   limit: number;
   windowMs: number;
   projectId?: string;
+  host?: string;
+  worker?: string;
 }
 
 export interface SecurityEvent {
@@ -35,7 +37,28 @@ export interface SecurityEvent {
   clientIp: string;
   method: string;
   path: string;
+  host?: string;
+  projectId?: string;
   reason: string;
+}
+
+export function validateCidr(cidr: string): boolean {
+  const trimmed = cidr.trim();
+  if (!trimmed) return false;
+  const parts = trimmed.split("/");
+  if (parts.length > 2) return false;
+  const ip = normalizeIp(parts[0]);
+  if (net.isIPv4(ip)) {
+    if (parts.length === 1) return true;
+    const bits = Number(parts[1]);
+    return Number.isInteger(bits) && bits >= 0 && bits <= 32;
+  }
+  if (net.isIPv6(ip)) {
+    if (parts.length === 1) return true;
+    const bits = Number(parts[1]);
+    return Number.isInteger(bits) && bits >= 0 && bits <= 128;
+  }
+  return false;
 }
 
 export function normalizeIp(raw: string): string {
@@ -173,6 +196,18 @@ export class NetworkPolicyEngine {
   }
 
   addRule(input: Omit<NetworkRule, "id" | "createdAt">): NetworkRule {
+    if (!["allow", "deny", "log_only"].includes(input.action)) {
+      throw new Error(`Invalid policy action: ${input.action}`);
+    }
+    if (!Number.isFinite(input.priority)) {
+      throw new Error("Rule priority must be a finite number");
+    }
+    if (input.cidr !== undefined && input.cidr !== "" && !validateCidr(input.cidr)) {
+      throw new Error(`Invalid IP/CIDR: ${input.cidr}`);
+    }
+    if (input.expiresAt !== undefined && input.expiresAt !== "" && Number.isNaN(Date.parse(input.expiresAt))) {
+      throw new Error(`Invalid expiresAt timestamp: ${input.expiresAt}`);
+    }
     this.history.push(this.rules.map((r) => ({ ...r })));
     const rule: NetworkRule = {
       ...input,
@@ -206,15 +241,98 @@ export class NetworkPolicyEngine {
     return this.rules.slice();
   }
 
+  listRateLimits(): RateLimitRule[] {
+    return this.rateLimits.slice();
+  }
+
   addRateLimit(input: Omit<RateLimitRule, "id">): RateLimitRule {
+    if (!Number.isFinite(input.limit) || input.limit < 1) throw new Error("Rate limit must be >= 1");
+    if (!Number.isFinite(input.windowMs) || input.windowMs < 1000) throw new Error("windowMs must be >= 1000");
     const rule: RateLimitRule = { ...input, id: crypto.randomUUID() };
     this.rateLimits.push(rule);
     this.save();
     return rule;
   }
 
+  removeRateLimit(id: string): boolean {
+    const idx = this.rateLimits.findIndex((r) => r.id === id);
+    if (idx === -1) return false;
+    this.rateLimits.splice(idx, 1);
+    this.save();
+    return true;
+  }
+
   listEvents(limit = 100): SecurityEvent[] {
     return this.events.slice(-limit).reverse();
+  }
+
+  queryEvents(filters: {
+    since?: string;
+    until?: string;
+    host?: string;
+    projectId?: string;
+    action?: string;
+    clientIp?: string;
+    limit?: number;
+  } = {}): SecurityEvent[] {
+    const sinceMs = filters.since ? Date.parse(filters.since) : NaN;
+    const untilMs = filters.until ? Date.parse(filters.until) : NaN;
+    const out: SecurityEvent[] = [];
+    for (let i = this.events.length - 1; i >= 0; i--) {
+      const ev = this.events[i];
+      const ts = Date.parse(ev.timestamp);
+      if (!Number.isNaN(sinceMs) && ts < sinceMs) continue;
+      if (!Number.isNaN(untilMs) && ts > untilMs) continue;
+      if (filters.host && (ev.host || "").toLowerCase() !== filters.host.toLowerCase()) continue;
+      if (filters.projectId && ev.projectId !== filters.projectId) continue;
+      if (filters.action && ev.action !== filters.action) continue;
+      if (filters.clientIp && normalizeIp(ev.clientIp) !== normalizeIp(filters.clientIp)) continue;
+      out.push(ev);
+      if (out.length >= (filters.limit ?? 100)) break;
+    }
+    return out;
+  }
+
+  getSummary(nowMs = Date.now()): {
+    totalRules: number;
+    activeTemporaryBlocks: NetworkRule[];
+    totalRateLimits: number;
+    totalEvents: number;
+    blockedRequests: number;
+    rateLimitedRequests: number;
+    topClientIps: Array<{ ip: string; count: number; blocked: number }>;
+    wafStatus: { engine: string; status: "not_configured" | "enabled"; note: string };
+  } {
+    const ipStats = new Map<string, { count: number; blocked: number }>();
+    let blockedRequests = 0;
+    let rateLimitedRequests = 0;
+    for (const ev of this.events) {
+      const st = ipStats.get(ev.clientIp) || { count: 0, blocked: 0 };
+      st.count++;
+      if (ev.action === "deny") { blockedRequests++; st.blocked++; }
+      if (ev.action === "rate_limited") { rateLimitedRequests++; st.blocked++; }
+      ipStats.set(ev.clientIp, st);
+    }
+    const topClientIps = [...ipStats.entries()]
+      .map(([ip, s]) => ({ ip, count: s.count, blocked: s.blocked }))
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 20);
+    const activeTemporaryBlocks = this.rules.filter(
+      (r) => r.action === "deny" && r.expiresAt && Date.parse(r.expiresAt) > nowMs,
+    );
+    const wafEngine = process.env.V8BOX_WAF_ENGINE || "";
+    return {
+      totalRules: this.rules.length,
+      activeTemporaryBlocks,
+      totalRateLimits: this.rateLimits.length,
+      totalEvents: this.events.length,
+      blockedRequests,
+      rateLimitedRequests,
+      topClientIps,
+      wafStatus: wafEngine
+        ? { engine: wafEngine, status: "enabled", note: `External WAF engine configured (${wafEngine})` }
+        : { engine: "none", status: "not_configured", note: "Local network policy only; optional Coraza/OWASP CRS WAF is not configured." },
+    };
   }
 
   private recordEvent(ev: Omit<SecurityEvent, "id" | "timestamp">): void {
@@ -229,6 +347,7 @@ export class NetworkPolicyEngine {
     path: string;
     host?: string;
     projectId?: string;
+    worker?: string;
     nowMs?: number;
   }): { allowed: boolean; status?: number; retryAfter?: number; ruleId?: string; reason?: string } {
     const now = req.nowMs ?? Date.now();
@@ -243,11 +362,11 @@ export class NetworkPolicyEngine {
       if (rule.projectId && req.projectId && rule.projectId !== req.projectId) continue;
 
       if (rule.action === "log_only") {
-        this.recordEvent({ ruleId: rule.id, action: "log_only", clientIp: ip, method: req.method, path: req.path, reason: rule.reason });
+        this.recordEvent({ ruleId: rule.id, action: "log_only", clientIp: ip, method: req.method, path: req.path, host: req.host, projectId: req.projectId, reason: rule.reason });
         continue;
       }
       if (rule.action === "deny") {
-        this.recordEvent({ ruleId: rule.id, action: "deny", clientIp: ip, method: req.method, path: req.path, reason: rule.reason });
+        this.recordEvent({ ruleId: rule.id, action: "deny", clientIp: ip, method: req.method, path: req.path, host: req.host, projectId: req.projectId, reason: rule.reason });
         return { allowed: false, status: 403, ruleId: rule.id, reason: rule.reason };
       }
       if (rule.action === "allow") {
@@ -255,10 +374,12 @@ export class NetworkPolicyEngine {
       }
     }
 
-    // Per-route rate limiting
+    // Per-route / per-domain / per-worker / per-project rate limiting
     for (const rl of this.rateLimits) {
-      if (!req.path.startsWith(rl.pathPrefix)) continue;
+      if (rl.pathPrefix && !req.path.startsWith(rl.pathPrefix)) continue;
       if (rl.projectId && req.projectId && rl.projectId !== req.projectId) continue;
+      if (rl.host && req.host && rl.host.toLowerCase() !== req.host.toLowerCase()) continue;
+      if (rl.worker && req.worker && rl.worker !== req.worker) continue;
       const key = `${rl.id}:${ip}`;
       if (this.buckets.size > this.maxBuckets) this.buckets.clear();
       const entry = this.buckets.get(key);
@@ -274,6 +395,8 @@ export class NetworkPolicyEngine {
             clientIp: ip,
             method: req.method,
             path: req.path,
+            host: req.host,
+            projectId: req.projectId,
             reason: `Rate limit exceeded (${rl.limit}/${rl.windowMs}ms)`,
           });
           return { allowed: false, status: 429, retryAfter, ruleId: rl.id, reason: "Rate limit exceeded" };

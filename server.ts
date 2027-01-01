@@ -80,7 +80,8 @@ import { DurableWorkflowEngine } from "./core/workflows.ts";
 import { ScopedCacheStore } from "./core/cache.ts";
 import { AnalyticsEngineStore } from "./core/analytics.ts";
 import { VectorIndexStore, detectAdvancedCapabilities } from "./core/vector.ts";
-import { TamperEvidentAuditLog } from "./core/audit-chain.ts";
+import { TamperEvidentAuditLog, encryptBackupPayload, decryptBackupPayload } from "./core/audit-chain.ts";
+import { canPerform, type RbacPermission } from "./core/rbac.ts";
 import { BuildPipeline } from "./core/build-runner.ts";
 import {
     renderProjectsPage,
@@ -101,6 +102,7 @@ import {
     renderAiGatewayPage,
     renderWorkersAiPage,
     renderBrowserAutomationPage,
+    renderSecurityCenterPage,
     renderUsersPage,
     renderSystemSettingsPage,
 } from "./ui/platform-pages.ts";
@@ -531,6 +533,7 @@ const doStore = new DurableObjectStore();
 const queueStore = new DurableQueueStore();
 const networkPolicyEngine = new NetworkPolicyEngine("./storage/network-policy.json");
 const aiGatewayService = new AiGatewayService("./storage/ai-gateway-v2.json", Deno.env.get("V8BOX_MASTER_KEY") || config.adminPassword);
+aiGatewayService.migrateFromLegacy(aiGatewayRegistry.list());
 const durableWorkflowEngine = new DurableWorkflowEngine("./storage/workflows.sqlite");
 const scopedCacheStore = new ScopedCacheStore("./storage/cache.sqlite");
 const analyticsEngineStore = new AnalyticsEngineStore("./storage/analytics.sqlite");
@@ -559,11 +562,26 @@ async function adminAuth(c: Context, next: Next) {
     const session = sessionStore.validate(sessionToken);
     if (session) {
         const user = userStore.findByUsername(session.subject);
-        if (!user || !canAccessControlPlane(user.role, user.active)) {
+        if (!user || !user.active) {
             sessionStore.revoke(sessionToken);
-            return c.json<ApiResponse>({ success: false, error: "Owner role required" }, 403);
+            return c.json<ApiResponse>({ success: false, error: "Account inactive or not found" }, 403);
+        }
+        const isMutation = !["GET", "HEAD", "OPTIONS"].includes(c.req.method);
+        const perm: RbacPermission = isMutation
+            ? (c.req.path.includes("/security") ? "security:write"
+                : c.req.path.includes("/backup") ? "backups:write"
+                : c.req.path.includes("/users") ? "users:write"
+                : c.req.path.includes("/secrets") ? "secrets:write"
+                : c.req.path.includes("/deployments") ? "deployments:write"
+                : "workers:write")
+            : "projects:read";
+        const rbac = canPerform({ userId: user.id, role: user.role as "owner" | "admin" | "developer" | "viewer", active: user.active, projectIds: [user.workspaceId || "default"] }, perm);
+        if (!rbac.allowed && !canAccessControlPlane(user.role, user.active)) {
+            tamperEvidentAudit.append({ actor: user.username, action: "rbac.deny", resource: c.req.path, outcome: "denied", detail: rbac.reason });
+            return c.json<ApiResponse>({ success: false, error: rbac.reason || "Forbidden by RBAC policy" }, 403);
         }
         c.set("actor", session.subject);
+        c.set("actorRole", user.role);
         await next();
         return;
     }
@@ -631,29 +649,51 @@ async function adminAuth(c: Context, next: Next) {
 
 const app = new Hono();
 
-// Apply subdomain router globally
-app.use("*", subdomainRouter);
-
-// M04: Network Policy & Per-Route Rate Limiter on public traffic (never locks out /admin or /ready)
+// M01: Network Policy & Per-Route Rate Limiter on ALL public traffic (never locks out /admin, /health, /ready on admin host)
 app.use("*", async (c, next) => {
+  if (Deno.env.get("V8BOX_NETWORK_POLICY_BYPASS") === "true") return next();
   const p = c.req.path;
-  if (p.startsWith("/run/") || p.startsWith("/pages/") || p.startsWith("/v1/")) {
-    const trustedProxies = (Deno.env.get("V8BOX_TRUSTED_PROXIES") || "127.0.0.1/32,::1/128,172.16.0.0/12,10.0.0.0/8").split(",").map((s) => s.trim()).filter(Boolean);
-    const peerIp = c.req.header("x-real-ip") || "127.0.0.1";
+  const rawHost = (c.req.header("host") || "").toLowerCase().replace(/:\d+$/, "");
+  const isAdminOrigin = isAllowedAdminHost(rawHost, config.domain);
+  const isControlPlanePath = isAdminOrigin && (p === "/" || p === "/health" || p === "/ready" || p === "/metrics" || p.startsWith("/admin"));
+  if (!isControlPlanePath) {
+    const trustedEnv = Deno.env.get("V8BOX_TRUSTED_PROXIES");
+    const trustedProxies = (trustedEnv !== undefined ? trustedEnv : "127.0.0.1/32,::1/128,172.16.0.0/12,10.0.0.0/8")
+      .split(",").map((s) => s.trim()).filter(Boolean);
+    const remoteAddr = (c.env as { remoteAddr?: { hostname?: string } } | undefined)?.remoteAddr;
+    const peerIp = remoteAddr?.hostname || "127.0.0.1";
     const clientIp = extractClientIp(peerIp, c.req.raw.headers, trustedProxies);
+    const workerMatch = p.match(/^\/run\/([^/]+)/);
+    const workerName = workerMatch ? workerMatch[1] : undefined;
+    const projectId = workerName ? bindingRegistry.getWorkerBindings(workerName)?.projectId : undefined;
     const decision = networkPolicyEngine.evaluate({
       clientIp,
       method: c.req.method,
       path: p,
-      host: c.req.header("host") || "",
+      host: rawHost,
+      projectId,
+      worker: workerName,
     });
     if (!decision.allowed) {
+      telemetryStore.record({
+        type: "worker",
+        name: workerName || rawHost || "public",
+        status: decision.status || 403,
+        durationMs: 0,
+        bytes: 0,
+        error: decision.reason || "Blocked by network policy",
+        projectId,
+        clientIp,
+      });
       if (decision.retryAfter) c.header("Retry-After", String(decision.retryAfter));
       return c.json<ApiResponse>({ success: false, error: decision.reason || "Blocked by network policy" }, (decision.status || 403) as 403 | 429);
     }
   }
   await next();
 });
+
+// Apply subdomain router globally (after network policy evaluation)
+app.use("*", subdomainRouter);
 // Preview is a separate origin, never the admin origin or a production route.
 // Preview UUID is a capability URL; enable only on the private network.
 app.use("*", async(c,next)=>{
@@ -980,7 +1020,7 @@ app.put("/admin/api/workers/:name/runtime", adminAuth, async (c) => {
         if (!owns(projectStore,projectId,"workers",name))
             return c.json({ success: false, error: "Worker is not assigned to this project" }, 403);
         const bindings = Array.isArray(p.bindings) ? p.bindings : [];
-        if (bindings.length>32 || bindings.some((b: any) => !b || typeof b.name!=="string" || b.name==="__V8BOX_BRIDGE" || !["ENV","SECRETS","DB","R2_BUCKET","KV_NAMESPACE","QUEUE","DURABLE_OBJECT","AI","SERVICE","ASSETS","ANALYTICS","VECTORIZE"].includes(b.type) || typeof b.target !== "string"))
+        if (bindings.length>32 || bindings.some((b: any) => !b || typeof b.name!=="string" || b.name==="__V8BOX_BRIDGE" || !["ENV","SECRETS","DB","R2_BUCKET","KV_NAMESPACE","QUEUE","DURABLE_OBJECT","AI","SERVICE","ASSETS","ANALYTICS","VECTORIZE","CACHE"].includes(b.type) || typeof b.target !== "string"))
             return c.json({ success: false, error: "Invalid or unsupported binding" }, 400);
         for(const b of bindings) if(Object.hasOwn(dataKinds,b.type)) {
           checkData(projectId,b);
@@ -1424,7 +1464,92 @@ app.post("/admin/api/backups/:id/restore-preview", adminAuth, (c) => {
 app.delete("/admin/api/backups/:id", adminAuth, (c) => {
     const deleted = backupManager.deleteBackup(c.req.param("id"));
     if (!deleted) return c.json({ success: false, error: "Backup not found" }, 404);
+    tamperEvidentAudit.append({ actor: String(c.get("actor") || "admin"), action: "backup.delete", resource: c.req.param("id"), outcome: "success" });
     return c.json({ success: true });
+});
+app.post("/admin/api/backups/encrypted", adminAuth, async (c) => {
+    try {
+        const masterKey = Deno.env.get("V8BOX_BACKUP_KEY") || Deno.env.get("V8BOX_MASTER_KEY") || config.adminPassword;
+        const manifest = backupManager.createBackup([
+            { label: "functions", dir: "./functions" },
+            { label: "storage", dir: "./storage", sqliteSnapshot: true, exclude: ["sessions.json", "api-tokens.json", "ssh", "restore-preview", "backups", "workerd"] },
+        ]);
+        const payload = Buffer.from(JSON.stringify(manifest), "utf8");
+        const encrypted = encryptBackupPayload(payload, masterKey);
+        await Deno.writeTextFile(`./storage/backups/${manifest.id}/manifest.enc.json`, JSON.stringify(encrypted, null, 2));
+        tamperEvidentAudit.append({ actor: String(c.get("actor") || "admin"), action: "backup.encrypted.create", resource: manifest.id, outcome: "success" });
+        return c.json<ApiResponse>({ success: true, data: { manifest, encrypted: true, algorithm: "aes-256-gcm" } }, 201);
+    } catch (e) { return c.json<ApiResponse>({ success: false, error: String(e) }, 500); }
+});
+app.post("/admin/api/backups/:id/decrypt-verify", adminAuth, async (c) => {
+    try {
+        const id = c.req.param("id");
+        const masterKey = Deno.env.get("V8BOX_BACKUP_KEY") || Deno.env.get("V8BOX_MASTER_KEY") || config.adminPassword;
+        const encRaw = JSON.parse(await Deno.readTextFile(`./storage/backups/${id}/manifest.enc.json`));
+        const decrypted = decryptBackupPayload(encRaw, masterKey);
+        const parsed = JSON.parse(decrypted.toString("utf8"));
+        const checksumVerify = backupManager.verifyBackup(id);
+        return c.json<ApiResponse>({ success: checksumVerify.ok && parsed.id === id, data: { id: parsed.id, decrypted: true, checksumVerify } });
+    } catch (e) { return c.json<ApiResponse>({ success: false, error: String(e) }, 400); }
+});
+
+// M05: Live Log Streaming (SSE) & M06: Cache & Analytics APIs
+app.get("/admin/api/observability/logs/stream", adminAuth, (c) => {
+    const source = c.req.query("source") || "all";
+    const encoder = new TextEncoder();
+    let timer: number | undefined;
+    const stream = new ReadableStream({
+        start(controller) {
+            const send = (event: string, data: unknown) => {
+                controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+            };
+            const snapshot = () => {
+                const items: Array<{ source: string; timestamp: string; message: string; level: string }> = [];
+                if (source === "all" || source === "security") {
+                    for (const ev of networkPolicyEngine.listEvents(20)) {
+                        items.push({ source: "security", timestamp: ev.timestamp, level: ev.action === "deny" || ev.action === "rate_limited" ? "warn" : "info", message: `[${ev.action}] ${ev.clientIp} ${ev.method} ${ev.path} (${ev.reason})` });
+                    }
+                }
+                if (source === "all" || source === "ai") {
+                    for (const u of aiGatewayService.listUsage(undefined, 20)) {
+                        items.push({ source: "ai", timestamp: u.timestamp, level: u.status >= 400 ? "error" : "info", message: `[AI ${u.status}] ${u.projectId}/${u.alias} ${u.latencyMs}ms${u.error ? ` ${u.error}` : ""}` });
+                    }
+                }
+                if (source === "all" || source === "audit") {
+                    for (const a of tamperEvidentAudit.list(20)) {
+                        items.push({ source: "audit", timestamp: a.timestamp, level: a.outcome === "denied" ? "warn" : "info", message: `[AUDIT] ${a.actor} ${a.action} ${a.resource} (${a.outcome})` });
+                    }
+                }
+                items.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+                send("logs", { items: items.slice(0, 50), ts: new Date().toISOString() });
+            };
+            snapshot();
+            timer = setInterval(snapshot, 3000);
+        },
+        cancel() {
+            if (timer !== undefined) clearInterval(timer);
+        },
+    });
+    return new Response(stream, {
+        headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", "Connection": "keep-alive" },
+    });
+});
+app.get("/admin/api/cache/stats", adminAuth, (c) => {
+    const projectId = c.req.query("projectId") || "default";
+    return c.json<ApiResponse>({ success: true, data: scopedCacheStore.stats(projectId) });
+});
+app.post("/admin/api/cache/purge", adminAuth, async (c) => {
+    const body = await c.req.json();
+    const projectId = String(body.projectId || "default");
+    const removed = body.tag ? scopedCacheStore.purgeByTag(projectId, String(body.tag)) : scopedCacheStore.purgeProject(projectId);
+    tamperEvidentAudit.append({ actor: String(c.get("actor") || "admin"), action: "cache.purge", resource: projectId, outcome: "success" });
+    return c.json<ApiResponse>({ success: true, data: { removed } });
+});
+app.get("/admin/api/analytics/:dataset", adminAuth, (c) => {
+    const projectId = c.req.query("projectId") || "default";
+    const dataset = c.req.param("dataset");
+    const rows = analyticsEngineStore.query(projectId, dataset, Number(c.req.query("limit") || 100));
+    return c.json<ApiResponse>({ success: true, data: { dataset, rows } });
 });
 
 // Active Platform UI Routes (M02-M17)
@@ -1547,7 +1672,19 @@ app.get("/admin/api/audit/verify", adminAuth, (c) => {
   return c.json<ApiResponse>({ success: true, data: tamperEvidentAudit.verify() });
 });
 
-// M04: Network Policy & Rate Limiting API
+// M01: Network Policy, Rate Limiting & Security Center API
+app.get("/admin/security", adminAuth, (c) => {
+  return c.html(renderSecurityCenterPage(
+    networkPolicyEngine.getSummary(),
+    networkPolicyEngine.listRules(),
+    networkPolicyEngine.listRateLimits(),
+    networkPolicyEngine.listEvents(100),
+    c.get("hostname") || "",
+  ));
+});
+app.get("/admin/api/security/summary", adminAuth, (c) => {
+  return c.json<ApiResponse>({ success: true, data: networkPolicyEngine.getSummary() });
+});
 app.get("/admin/api/security/rules", adminAuth, (c) => c.json<ApiResponse>({ success: true, data: { rules: networkPolicyEngine.listRules() } }));
 app.post("/admin/api/security/rules", adminAuth, async (c) => {
   try {
@@ -1555,15 +1692,15 @@ app.post("/admin/api/security/rules", adminAuth, async (c) => {
     const rule = networkPolicyEngine.addRule({
       priority: Number(body.priority ?? 100),
       action: body.action || "deny",
-      cidr: body.cidr,
-      host: body.host,
-      pathPrefix: body.pathPrefix,
-      method: body.method,
-      projectId: body.projectId,
+      cidr: body.cidr ? String(body.cidr).trim() : undefined,
+      host: body.host ? String(body.host).trim() : undefined,
+      pathPrefix: body.pathPrefix ? String(body.pathPrefix).trim() : undefined,
+      method: body.method ? String(body.method).trim() : undefined,
+      projectId: body.projectId ? String(body.projectId).trim() : undefined,
       reason: String(body.reason || "Operator rule"),
-      expiresAt: body.expiresAt,
+      expiresAt: body.expiresAt ? String(body.expiresAt).trim() : undefined,
     });
-    tamperEvidentAudit.append({ actor: "admin", action: "security.rule.add", resource: rule.id, outcome: "success" });
+    tamperEvidentAudit.append({ actor: String(c.get("actor") || "admin"), action: "security.rule.add", resource: rule.id, outcome: "success" });
     return c.json<ApiResponse>({ success: true, data: { rule } }, 201);
   } catch (err) {
     return c.json<ApiResponse>({ success: false, error: err instanceof Error ? err.message : String(err) }, 400);
@@ -1571,25 +1708,51 @@ app.post("/admin/api/security/rules", adminAuth, async (c) => {
 });
 app.delete("/admin/api/security/rules/:id", adminAuth, (c) => {
   const ok = networkPolicyEngine.removeRule(c.req.param("id"));
-  tamperEvidentAudit.append({ actor: "admin", action: "security.rule.delete", resource: c.req.param("id"), outcome: ok ? "success" : "denied" });
+  tamperEvidentAudit.append({ actor: String(c.get("actor") || "admin"), action: "security.rule.delete", resource: c.req.param("id"), outcome: ok ? "success" : "denied" });
   return c.json<ApiResponse>({ success: ok }, ok ? 200 : 404);
 });
 app.post("/admin/api/security/rules/rollback", adminAuth, (c) => {
   const ok = networkPolicyEngine.rollbackRules();
-  tamperEvidentAudit.append({ actor: "admin", action: "security.rule.rollback", resource: "rules", outcome: ok ? "success" : "denied" });
+  tamperEvidentAudit.append({ actor: String(c.get("actor") || "admin"), action: "security.rule.rollback", resource: "rules", outcome: ok ? "success" : "denied" });
   return c.json<ApiResponse>({ success: ok });
 });
-app.post("/admin/api/security/rate-limits", adminAuth, async (c) => {
-  const body = await c.req.json();
-  const rl = networkPolicyEngine.addRateLimit({
-    pathPrefix: String(body.pathPrefix || "/run/"),
-    limit: Number(body.limit || 60),
-    windowMs: Number(body.windowMs || 60_000),
-    projectId: body.projectId,
-  });
-  return c.json<ApiResponse>({ success: true, data: { rateLimit: rl } }, 201);
+app.get("/admin/api/security/rate-limits", adminAuth, (c) => {
+  return c.json<ApiResponse>({ success: true, data: { rateLimits: networkPolicyEngine.listRateLimits() } });
 });
-app.get("/admin/api/security/events", adminAuth, (c) => c.json<ApiResponse>({ success: true, data: { events: networkPolicyEngine.listEvents(100) } }));
+app.post("/admin/api/security/rate-limits", adminAuth, async (c) => {
+  try {
+    const body = await c.req.json();
+    const rl = networkPolicyEngine.addRateLimit({
+      pathPrefix: String(body.pathPrefix || "/run/"),
+      limit: Number(body.limit || 60),
+      windowMs: Number(body.windowMs || 60_000),
+      projectId: body.projectId ? String(body.projectId).trim() : undefined,
+      host: body.host ? String(body.host).trim() : undefined,
+      worker: body.worker ? String(body.worker).trim() : undefined,
+    });
+    tamperEvidentAudit.append({ actor: String(c.get("actor") || "admin"), action: "security.ratelimit.add", resource: rl.id, outcome: "success" });
+    return c.json<ApiResponse>({ success: true, data: { rateLimit: rl } }, 201);
+  } catch (err) {
+    return c.json<ApiResponse>({ success: false, error: err instanceof Error ? err.message : String(err) }, 400);
+  }
+});
+app.delete("/admin/api/security/rate-limits/:id", adminAuth, (c) => {
+  const ok = networkPolicyEngine.removeRateLimit(c.req.param("id"));
+  tamperEvidentAudit.append({ actor: String(c.get("actor") || "admin"), action: "security.ratelimit.delete", resource: c.req.param("id"), outcome: ok ? "success" : "denied" });
+  return c.json<ApiResponse>({ success: ok }, ok ? 200 : 404);
+});
+app.get("/admin/api/security/events", adminAuth, (c) => {
+  const events = networkPolicyEngine.queryEvents({
+    since: c.req.query("since"),
+    until: c.req.query("until"),
+    host: c.req.query("host"),
+    projectId: c.req.query("projectId"),
+    action: c.req.query("action"),
+    clientIp: c.req.query("clientIp"),
+    limit: Number(c.req.query("limit") || 100),
+  });
+  return c.json<ApiResponse>({ success: true, data: { events } });
+});
 
 // M02: Canary Deployment Traffic Split API
 app.get("/admin/api/deployments/traffic-split", adminAuth, (c) => {
@@ -1608,39 +1771,139 @@ app.put("/admin/api/deployments/traffic-split", adminAuth, async (c) => {
   }
 });
 
-// M05: AI Gateway v2 Admin & OpenAI-Compatible Endpoints
+// M02: AI Gateway v2 Admin & OpenAI-Compatible Endpoints (project-scoped inference token support)
+async function aiInferenceAuth(c: Context, next: Next) {
+  const authHeader = c.req.header("authorization") || "";
+  if (authHeader.startsWith("Bearer ")) {
+    const token = authHeader.slice(7).trim();
+    const rec = apiTokenStore.verify(token);
+    if (rec && (rec.scopes.includes("ai:infer") || rec.scopes.includes("admin:*") || rec.scopes.includes("*"))) {
+      c.set("actor", `token:${rec.name}`);
+      if (rec.projectId) c.set("tokenProjectId", rec.projectId);
+      return next();
+    }
+  }
+  return adminAuth(c, next);
+}
+
 app.get("/admin/api/ai/v2/providers", adminAuth, (c) => c.json<ApiResponse>({ success: true, data: { providers: aiGatewayService.listProviders() } }));
 app.post("/admin/api/ai/v2/providers", adminAuth, async (c) => {
   try {
     const body = await c.req.json();
     const provider = aiGatewayService.upsertProvider(body);
+    tamperEvidentAudit.append({ actor: String(c.get("actor") || "admin"), action: "ai.provider.upsert", resource: provider.id, outcome: "success" });
     return c.json<ApiResponse>({ success: true, data: { provider } }, 201);
   } catch (err) {
     return c.json<ApiResponse>({ success: false, error: err instanceof Error ? err.message : String(err) }, 400);
   }
 });
+app.delete("/admin/api/ai/v2/providers/:id", adminAuth, (c) => {
+  const ok = aiGatewayService.deleteProvider(c.req.param("id"));
+  tamperEvidentAudit.append({ actor: String(c.get("actor") || "admin"), action: "ai.provider.delete", resource: c.req.param("id"), outcome: ok ? "success" : "denied" });
+  return c.json<ApiResponse>({ success: ok }, ok ? 200 : 404);
+});
+app.post("/admin/api/ai/v2/providers/:id/rotate-key", adminAuth, async (c) => {
+  const body = await c.req.json();
+  const ok = aiGatewayService.rotateApiKey(c.req.param("id"), String(body.apiKey || ""));
+  tamperEvidentAudit.append({ actor: String(c.get("actor") || "admin"), action: "ai.provider.rotate_key", resource: c.req.param("id"), outcome: ok ? "success" : "denied" });
+  return c.json<ApiResponse>({ success: ok }, ok ? 200 : 400);
+});
+app.get("/admin/api/ai/v2/providers/:id/health", adminAuth, async (c) => {
+  const res = await aiGatewayService.checkHealth(c.req.param("id"));
+  return c.json<ApiResponse>({ success: res.ok, data: res }, res.ok ? 200 : 502);
+});
+app.get("/admin/api/ai/v2/providers/:id/discover", adminAuth, async (c) => {
+  const res = await aiGatewayService.discoverModels(c.req.param("id"));
+  return c.json<ApiResponse>({ success: res.ok, data: res, error: res.error }, res.ok ? 200 : 502);
+});
 app.get("/admin/api/ai/v2/models", adminAuth, (c) => c.json<ApiResponse>({ success: true, data: { models: aiGatewayService.listModels() } }));
 app.post("/admin/api/ai/v2/models", adminAuth, async (c) => {
   const body = await c.req.json();
-  return c.json<ApiResponse>({ success: true, data: { model: aiGatewayService.upsertModel(body) } }, 201);
+  const model = aiGatewayService.upsertModel(body);
+  tamperEvidentAudit.append({ actor: String(c.get("actor") || "admin"), action: "ai.model.upsert", resource: model.alias, outcome: "success" });
+  return c.json<ApiResponse>({ success: true, data: { model } }, 201);
+});
+app.delete("/admin/api/ai/v2/models/:alias", adminAuth, (c) => {
+  const ok = aiGatewayService.deleteModel(c.req.param("alias"));
+  return c.json<ApiResponse>({ success: ok }, ok ? 200 : 404);
 });
 app.get("/admin/api/ai/v2/usage", adminAuth, (c) => c.json<ApiResponse>({ success: true, data: { usage: aiGatewayService.listUsage(c.req.query("projectId") || undefined, 100) } }));
-app.post("/v1/chat/completions", adminAuth, async (c) => {
+
+app.get("/v1/models", aiInferenceAuth, (c) => {
+  const tokenProject = c.get("tokenProjectId") as string | undefined;
+  const models = aiGatewayService.listModels().filter((m) => !tokenProject || !m.allowedProjects?.length || m.allowedProjects.includes(tokenProject));
+  return c.json({ object: "list", data: models.map((m) => ({ id: m.alias, object: "model", owned_by: m.providerId })) });
+});
+app.post("/v1/chat/completions", aiInferenceAuth, async (c) => {
   const body = await c.req.json();
-  const res = await aiGatewayService.run(body.projectId || "default", String(body.model || ""), { messages: body.messages, prompt: body.prompt, stream: body.stream }, { capability: "chat" });
+  const projectId = (c.get("tokenProjectId") as string | undefined) || body.projectId || "default";
+  const res = await aiGatewayService.run(projectId, String(body.model || ""), { messages: body.messages, prompt: body.prompt, stream: body.stream }, { capability: "chat" });
+  if (res.ok && body.stream) {
+    const payload = typeof res.data === "string" ? res.data : `data: ${JSON.stringify(res.data)}\n\ndata: [DONE]\n\n`;
+    return new Response(payload, { status: 200, headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" } });
+  }
   return c.json(res.ok ? res.data : { error: { message: res.error } }, res.status as 200 | 400 | 403 | 404 | 502 | 503);
 });
-app.post("/v1/embeddings", adminAuth, async (c) => {
+app.post("/v1/embeddings", aiInferenceAuth, async (c) => {
   const body = await c.req.json();
-  const res = await aiGatewayService.run(body.projectId || "default", String(body.model || ""), { input: body.input }, { capability: "embeddings" });
+  const projectId = (c.get("tokenProjectId") as string | undefined) || body.projectId || "default";
+  const res = await aiGatewayService.run(projectId, String(body.model || ""), { input: body.input }, { capability: "embeddings" });
   return c.json(res.ok ? res.data : { error: { message: res.error } }, res.status as 200 | 400 | 403 | 404 | 502 | 503);
 });
 
-// M07: Durable Checkpointed Workflows API
+// M07: Durable Checkpointed Workflows API (full execution + resume + list)
+app.get("/admin/api/workflows/durable/runs", adminAuth, (c) => {
+  const projectId = c.req.query("projectId") || undefined;
+  return c.json<ApiResponse>({ success: true, data: { runs: durableWorkflowEngine.listRuns(projectId) } });
+});
 app.post("/admin/api/workflows/durable/runs", adminAuth, async (c) => {
-  const body = await c.req.json();
-  const run = durableWorkflowEngine.createRun(body.projectId || "default", String(body.workflowName || "default"), body.input);
-  return c.json<ApiResponse>({ success: true, data: { run } }, 201);
+  try {
+    const body = await c.req.json();
+    const run = durableWorkflowEngine.createRun(body.projectId || "default", String(body.workflowName || "default"), body.input);
+    if (Array.isArray(body.steps) && body.steps.length > 0 && body.autoExecute !== false) {
+      const stepDefs = body.steps.map((s: { name?: string; action?: string; key?: string; value?: unknown; delayMs?: number }, idx: number) => ({
+        name: String(s.name || `step-${idx + 1}`),
+        run: async () => {
+          if (s.action === "sleep") {
+            await new Promise((r) => setTimeout(r, Math.min(Number(s.delayMs || 50), 5000)));
+            return { sleptMs: Number(s.delayMs || 50) };
+          }
+          if (s.action === "kv.put" && s.key) {
+            kvStore.put(body.projectId || "default", String(s.key), JSON.stringify(s.value ?? true));
+            return { ok: true, key: s.key };
+          }
+          return { step: s.name || `step-${idx + 1}`, action: s.action || "noop", input: body.input ?? null };
+        },
+      }));
+      const completed = await durableWorkflowEngine.execute(run.id, stepDefs);
+      tamperEvidentAudit.append({ actor: String(c.get("actor") || "admin"), action: "workflow.durable.execute", resource: run.id, outcome: completed.status === "completed" ? "success" : "denied" });
+      return c.json<ApiResponse>({ success: true, data: { run: completed, steps: durableWorkflowEngine.getSteps(run.id) } }, 201);
+    }
+    return c.json<ApiResponse>({ success: true, data: { run } }, 201);
+  } catch (err) {
+    return c.json<ApiResponse>({ success: false, error: err instanceof Error ? err.message : String(err) }, 400);
+  }
+});
+app.post("/admin/api/workflows/durable/runs/:id/execute", adminAuth, async (c) => {
+  try {
+    const id = c.req.param("id");
+    const body = await c.req.json().catch(() => ({}));
+    const steps = Array.isArray(body.steps) ? body.steps : [{ name: "resume-step", action: "noop" }];
+    const stepDefs = steps.map((s: { name?: string; action?: string; delayMs?: number }, idx: number) => ({
+      name: String(s.name || `step-${idx + 1}`),
+      run: async () => {
+        if (s.action === "sleep") {
+          await new Promise((r) => setTimeout(r, Math.min(Number(s.delayMs || 50), 5000)));
+          return { sleptMs: Number(s.delayMs || 50) };
+        }
+        return { step: s.name || `step-${idx + 1}`, resumedAt: new Date().toISOString() };
+      },
+    }));
+    const result = await durableWorkflowEngine.execute(id, stepDefs);
+    return c.json<ApiResponse>({ success: true, data: { run: result, steps: durableWorkflowEngine.getSteps(id) } });
+  } catch (err) {
+    return c.json<ApiResponse>({ success: false, error: err instanceof Error ? err.message : String(err) }, 400);
+  }
 });
 app.get("/admin/api/workflows/durable/runs/:id", adminAuth, (c) => {
   const run = durableWorkflowEngine.getRun(c.req.param("id"));
@@ -2805,37 +3068,101 @@ app.post("/webhook/git", async (c) => {
         const rawBody = await c.req.text();
         const webhookSecret = Deno.env.get("GIT_WEBHOOK_SECRET") || "";
         if (!webhookSecret) return c.json<ApiResponse>({ success: false, error: "Git webhook disabled until GIT_WEBHOOK_SECRET is configured" }, 503);
-        {
-            const sig = c.req.header("x-hub-signature-256");
-            if (!verifyGitWebhookSignature(rawBody, sig, webhookSecret)) {
-                auditLogger.record({ actor: "webhook", action: "git.pull", resource: "/webhook/git", status: "denied", detail: "Invalid HMAC signature" });
-                return c.json<ApiResponse>({ success: false, error: "Invalid webhook signature" }, 401);
-            }
+        const sig = c.req.header("x-hub-signature-256") || c.req.header("x-gitlab-token") || "";
+        const deliveryId = c.req.header("x-github-delivery") || c.req.header("x-gitea-delivery") || c.req.header("x-request-id") || undefined;
+        if (!verifyGitWebhookSignature(rawBody, sig, webhookSecret)) {
+            auditLogger.record({ actor: "webhook", action: "git.webhook", resource: "/webhook/git", status: "denied", detail: "Invalid HMAC signature" });
+            tamperEvidentAudit.append({ actor: "webhook", action: "git.webhook", resource: "/webhook/git", outcome: "denied", detail: "Invalid HMAC signature" });
+            return c.json<ApiResponse>({ success: false, error: "Invalid webhook signature" }, 401);
+        }
+        if (deliveryId && !buildPipeline.recordWebhookDelivery(deliveryId)) {
+            return c.json<ApiResponse>({ success: false, error: "Duplicate webhook delivery ignored" }, 409);
         }
         const payload = JSON.parse(rawBody || "{}");
-        const repoUrl = payload.repository?.clone_url || payload.repository?.url;
+        const repoUrl = String(payload.repository?.clone_url || payload.repository?.http_url || payload.repository?.url || "").trim();
+        const ref = String(payload.ref || "");
+        const branch = ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : undefined;
+        if (!repoUrl) return c.json<ApiResponse>({ success: false, error: "No repository URL found" }, 400);
 
-        if (!repoUrl) {
-            return c.json<ApiResponse>({ success: false, error: "No repository URL found" }, 400);
+        const matching = buildPipeline.listRepos().filter((r) =>
+            r.repoUrl.replace(/\.git$/, "") === repoUrl.replace(/\.git$/, "") && (!branch || r.branch === branch)
+        );
+        if (matching.length === 0) {
+            return c.json<ApiResponse>({ success: false, error: "No matching project Git repository configured" }, 404);
         }
-
-        // Execute git pull
-        const process = new Deno.Command("git", {
-            args: ["pull"],
-            cwd: "./",
-        });
-
-        const { code, stdout, stderr } = await process.output();
-
-        const output = new TextDecoder().decode(stdout);
-        const error = new TextDecoder().decode(stderr);
-
-        return c.json<ApiResponse>({
-            success: code === 0,
-            data: { output, error, repoUrl },
-        });
+        const results = [];
+        for (const repo of matching) {
+            const job = await buildPipeline.runBuild(repo.id);
+            let deploymentId: string | undefined;
+            if (job.status === "succeeded" && job.artifactPath) {
+                const content = await Deno.readFile(job.artifactPath);
+                const dep = deploymentStore.create({
+                    projectId: repo.projectId,
+                    targetType: repo.targetType,
+                    targetName: repo.targetName,
+                    environment: "preview",
+                    actor: "git-webhook",
+                    content,
+                });
+                deploymentId = dep.id;
+            }
+            tamperEvidentAudit.append({ actor: "git-webhook", action: "git.build", resource: `${repo.projectId}:${repo.targetName}`, outcome: job.status === "succeeded" ? "success" : "denied", detail: job.id });
+            results.push({ repoId: repo.id, jobId: job.id, status: job.status, deploymentId });
+        }
+        return c.json<ApiResponse>({ success: true, data: { builds: results } });
     } catch (error) {
         return c.json<ApiResponse>({ success: false, error: String(error) }, 500);
+    }
+});
+
+// M04: Per-project Git Repository & Isolated Build Pipeline Admin API
+app.get("/admin/api/git/repos", adminAuth, (c) => {
+    return c.json<ApiResponse>({ success: true, data: { repos: buildPipeline.listRepos() } });
+});
+app.post("/admin/api/git/repos", adminAuth, async (c) => {
+    try {
+        const body = await c.req.json();
+        const repo = buildPipeline.registerRepo({
+            projectId: String(body.projectId || "default"),
+            targetType: body.targetType === "pages" ? "pages" : "worker",
+            targetName: String(body.targetName || ""),
+            repoUrl: String(body.repoUrl || ""),
+            branch: String(body.branch || "main"),
+            installCommand: body.installCommand ? String(body.installCommand) : undefined,
+            buildCommand: body.buildCommand ? String(body.buildCommand) : undefined,
+            outputPath: String(body.outputPath || "index.ts"),
+        });
+        tamperEvidentAudit.append({ actor: String(c.get("actor") || "admin"), action: "git.repo.register", resource: repo.id, outcome: "success" });
+        return c.json<ApiResponse>({ success: true, data: { repo } }, 201);
+    } catch (err) {
+        return c.json<ApiResponse>({ success: false, error: err instanceof Error ? err.message : String(err) }, 400);
+    }
+});
+app.get("/admin/api/git/builds", adminAuth, (c) => {
+    return c.json<ApiResponse>({ success: true, data: { builds: buildPipeline.listJobs(c.req.query("repoId") || undefined) } });
+});
+app.post("/admin/api/git/repos/:id/build", adminAuth, async (c) => {
+    try {
+        const repoId = c.req.param("id");
+        const repo = buildPipeline.listRepos().find((r) => r.id === repoId);
+        if (!repo) return c.json<ApiResponse>({ success: false, error: "Repository not found" }, 404);
+        const job = await buildPipeline.runBuild(repoId);
+        let deploymentId: string | undefined;
+        if (job.status === "succeeded" && job.artifactPath) {
+            const content = await Deno.readFile(job.artifactPath);
+            const dep = deploymentStore.create({
+                projectId: repo.projectId,
+                targetType: repo.targetType,
+                targetName: repo.targetName,
+                environment: "preview",
+                actor: String(c.get("actor") || "admin"),
+                content,
+            });
+            deploymentId = dep.id;
+        }
+        return c.json<ApiResponse>({ success: job.status === "succeeded", data: { job, deploymentId } }, job.status === "succeeded" ? 200 : 422);
+    } catch (err) {
+        return c.json<ApiResponse>({ success: false, error: err instanceof Error ? err.message : String(err) }, 500);
     }
 });
 
@@ -2874,7 +3201,7 @@ async function executeWorker(funcName: string, request: Request, event?:unknown,
                     const secret = secretStore.decryptForRuntime(binding.projectId, preview?"development":"production", b.target);
                     if (secret === null) throw new Error("Required Worker secret unavailable");
                     resolved[b.name] = { type: "SECRETS", value: secret };
-                } else if (["AI", "ANALYTICS", "VECTORIZE"].includes(b.type)) {
+                } else if (["AI", "ANALYTICS", "VECTORIZE", "SERVICE", "ASSETS", "CACHE"].includes(b.type)) {
                     resolved[b.name] = { type: b.type, target: b.target };
                 } else {checkData(binding.projectId,b);resolved[b.name]={type:b.type,target:b.target};}
             }
@@ -2894,7 +3221,7 @@ async function executeWorker(funcName: string, request: Request, event?:unknown,
                       });
                     }
                 }) : undefined;
-            const needsExtDispatch = activeBindings.some((b) => ["AI", "ANALYTICS", "VECTORIZE"].includes(b.type));
+            const needsExtDispatch = activeBindings.some((b) => ["AI", "ANALYTICS", "VECTORIZE", "SERVICE", "ASSETS", "CACHE"].includes(b.type));
             const combinedDispatch = (baseDispatch || needsExtDispatch) ? async (bName: string, op: string, args: unknown[]) => {
                 const def = activeBindings.find((x) => x.name === bName);
                 if (def?.type === "AI" && op === "run") {
@@ -2911,13 +3238,60 @@ async function executeWorker(funcName: string, request: Request, event?:unknown,
                   if (op === "query") return vectorIndexStore.query(binding.projectId, def.target, args[0] as number[], args[1] as { topK?: number; namespace?: string });
                   if (op === "deleteByIds") return vectorIndexStore.deleteByIds(binding.projectId, def.target, args[0] as string[]);
                 }
+                if (def?.type === "SERVICE" && op === "fetch") {
+                  if (!owns(projectStore, binding.projectId, "workers", def.target)) throw new Error("Target service worker not in project");
+                  const r = (args[0] || {}) as { url?: string; method?: string; headers?: [string, string][]; body?: string };
+                  const targetReq = new Request(r.url || `http://service.internal/${def.target}`, { method: r.method || "GET", headers: r.headers, body: ["GET", "HEAD"].includes((r.method || "GET").toUpperCase()) ? undefined : r.body });
+                  const resp = await executeWorker(def.target, targetReq);
+                  const text = await resp.text();
+                  return { status: resp.status, headers: [...resp.headers], body: text };
+                }
+                if (def?.type === "ASSETS" && op === "fetch") {
+                  if (!owns(projectStore, binding.projectId, "pages", def.target)) throw new Error("Target assets not in project");
+                  const reqPath = String((args[0] as { path?: string })?.path || "/");
+                  const resp = serveStaticPage(`./storage/pages/${def.target}`, reqPath, new Request(`http://assets.internal${reqPath}`), getMimeType);
+                  const text = await resp.text();
+                  return { status: resp.status, headers: [...resp.headers], body: text };
+                }
+                if (def?.type === "CACHE") {
+                  if (op === "put") {
+                    const [url, payload] = args as [string, { status: number; headers: Record<string, string>; body: string; ttlSeconds?: number; tags?: string[] }];
+                    return scopedCacheStore.put(binding.projectId, url, { status: payload.status || 200, headers: payload.headers || {}, body: Buffer.from(payload.body || "", "utf8"), ttlSeconds: payload.ttlSeconds, tags: payload.tags });
+                  }
+                  if (op === "match") {
+                    const hit = scopedCacheStore.match(binding.projectId, String(args[0] || ""));
+                    return hit ? { status: hit.status, headers: hit.headers, body: hit.body.toString("utf8") } : null;
+                  }
+                  if (op === "delete") return scopedCacheStore.delete(binding.projectId, String(args[0] || ""));
+                }
                 if (baseDispatch) return baseDispatch(bName, op, args);
                 throw new Error(`Unsupported binding operation: ${bName}.${op}`);
             } : undefined;
+            // M03: Resolve active or canary deployment version with affinity
+            let resolvedSource = preview?.source;
+            let resolvedDeploymentId: string | undefined;
+            if (!resolvedSource) {
+              const affinityKey = request.headers.get("x-v8box-affinity") || request.headers.get("x-forwarded-for") || crypto.randomUUID();
+              const resolvedDep = deploymentStore.resolveDeployment(binding.projectId, funcName, affinityKey)
+                || deploymentStore.resolveDeployment(binding.projectId, `${funcName}.ts`, affinityKey);
+              if (resolvedDep) {
+                try {
+                  const art = deploymentStore.readArtifact(resolvedDep.id);
+                  resolvedSource = new TextDecoder().decode(art.content);
+                  resolvedDeploymentId = resolvedDep.id;
+                } catch { /* fallback to filesystem source */ }
+              }
+            }
             response = await workerdManager.execute({
-                workerId: funcName, projectId: binding.projectId, name: funcName, entrypointPath: workerPath,
+                workerId: resolvedDeploymentId ? `${funcName}:${resolvedDeploymentId}` : funcName,
+                projectId: binding.projectId, name: funcName, entrypointPath: workerPath,
                 compatibilityDate: binding.compatibilityDate, bindings: resolved, allowEgress: !preview && binding.allowEgress, allowWebSocket:!preview&&binding.allowWebSocket,
-            }, preview?.source ?? await Deno.readTextFile(workerPath), request, combinedDispatch, event);
+            }, resolvedSource ?? await Deno.readTextFile(workerPath), request, combinedDispatch, event);
+            if (resolvedDeploymentId) {
+              const h = new Headers(response.headers);
+              h.set("X-V8Box-Deployment-Id", resolvedDeploymentId);
+              response = new Response(response.body, { status: response.status, headers: h });
+            }
         } else {
             if(preview||event)throw Error("Isolated Workerd required");
             // Trusted existing Deno functions only. No claim of isolation on the legacy adapter.
@@ -3103,4 +3477,4 @@ if (Deno.env.get("V8BOX_ENABLE_CRON") === "true") {
         }
     }, 5000);
 }
-Deno.serve({ port: config.port }, app.fetch);
+Deno.serve({ port: config.port }, (req, info) => app.fetch(req, { remoteAddr: info.remoteAddr }));

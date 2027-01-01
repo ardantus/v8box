@@ -778,3 +778,125 @@ export function renderBrowserAutomationPage(jobs: BrowserJobRecord[], hostname?:
     hostname,
   });
 }
+
+export function renderSecurityCenterPage(
+  summary: {
+    totalRules: number;
+    activeTemporaryBlocks: Array<{ id: string; cidr?: string; reason: string; expiresAt?: string }>;
+    totalRateLimits: number;
+    totalEvents: number;
+    blockedRequests: number;
+    rateLimitedRequests: number;
+    topClientIps: Array<{ ip: string; count: number; blocked: number }>;
+    wafStatus: { engine: string; status: "not_configured" | "enabled"; note: string };
+  },
+  rules: Array<{ id: string; priority: number; action: string; cidr?: string; host?: string; pathPrefix?: string; projectId?: string; reason: string; expiresAt?: string }>,
+  rateLimits: Array<{ id: string; pathPrefix: string; limit: number; windowMs: number; projectId?: string; host?: string; worker?: string }>,
+  events: Array<{ id: string; timestamp: string; ruleId: string; action: string; clientIp: string; method: string; path: string; host?: string; projectId?: string; reason: string }>,
+  hostname?: string,
+): string {
+  const overviewHtml = `
+  <div class="v8-stats-grid mb-5">
+    <div class="v8-stat-card"><div class="v8-stat-label">IP Access Rules</div><div class="v8-stat-value">${summary.totalRules}</div></div>
+    <div class="v8-stat-card"><div class="v8-stat-label">Active Temp Blocks</div><div class="v8-stat-value">${summary.activeTemporaryBlocks.length}</div></div>
+    <div class="v8-stat-card"><div class="v8-stat-label">Blocked Requests</div><div class="v8-stat-value">${summary.blockedRequests}</div></div>
+    <div class="v8-stat-card"><div class="v8-stat-label">Rate Limited (429)</div><div class="v8-stat-value">${summary.rateLimitedRequests}</div></div>
+  </div>
+  <section class="v8-card mb-5">
+    <div class="v8-card-header"><h2 class="v8-card-title">${icon("shield", 15)}WAF Engine Status</h2><span class="v8-badge ${summary.wafStatus.status === "enabled" ? "v8-badge-success" : "v8-badge-neutral"}">${escapeHtml(summary.wafStatus.status === "enabled" ? summary.wafStatus.engine : "Not Configured")}</span></div>
+    <div class="v8-card-body"><p class="text-sm text-muted" style="margin:0;">${escapeHtml(summary.wafStatus.note)}</p></div>
+  </section>
+  <section class="v8-card mb-5">
+    <div class="v8-card-header"><h2 class="v8-card-title">${icon("plus", 15)}Add IP Access / Temporary Block Rule</h2><button type="button" onclick="rollbackRules()" class="v8-btn v8-btn-sm">Rollback Last Change</button></div>
+    <div class="v8-card-body">
+      <div class="v8-grid v8-grid-3" style="gap:10px;align-items:end;">
+        <div><label class="v8-label">Action</label><select id="secAction" class="v8-select"><option value="deny">deny</option><option value="allow">allow</option><option value="log_only">log_only</option></select></div>
+        <div><label class="v8-label">IP / CIDR (IPv4 or IPv6)</label><input id="secCidr" class="v8-input v8-mono" placeholder="203.0.113.10/32 or 2001:db8::/32"></div>
+        <div><label class="v8-label">Priority (lower = first)</label><input id="secPriority" type="number" class="v8-input" value="100"></div>
+        <div><label class="v8-label">Path Prefix (optional)</label><input id="secPath" class="v8-input v8-mono" placeholder="/run/ or /pages/"></div>
+        <div><label class="v8-label">Host / Domain (optional)</label><input id="secHost" class="v8-input v8-mono" placeholder="app.example.com"></div>
+        <div><label class="v8-label">TTL Seconds (optional temp block)</label><input id="secTtl" type="number" class="v8-input" placeholder="e.g. 300"></div>
+        <div style="grid-column:span 2;"><label class="v8-label">Reason</label><input id="secReason" class="v8-input" placeholder="Abuse / manual operator block"></div>
+        <div><button type="button" onclick="addSecRule()" class="v8-btn v8-btn-primary" style="width:100%;">Add Rule</button></div>
+      </div>
+    </div>
+  </section>
+  <section class="v8-card mb-5">
+    <div class="v8-card-header"><h2 class="v8-card-title">${icon("activity", 15)}Rate Limiting Rules (${rateLimits.length})</h2></div>
+    <div class="v8-card-body">
+      <div class="v8-grid v8-grid-4 mb-4" style="gap:10px;align-items:end;">
+        <div><label class="v8-label">Path Prefix</label><input id="rlPath" class="v8-input v8-mono" value="/run/"></div>
+        <div><label class="v8-label">Max Requests</label><input id="rlLimit" type="number" class="v8-input" value="60"></div>
+        <div><label class="v8-label">Window (ms)</label><input id="rlWindow" type="number" class="v8-input" value="60000"></div>
+        <div><button type="button" onclick="addRlRule()" class="v8-btn v8-btn-primary" style="width:100%;">Add Rate Limit</button></div>
+      </div>
+      <div class="v8-table-wrap"><table class="v8-table"><thead><tr><th>Path Prefix</th><th>Limit</th><th>Window</th><th>Scope</th><th>Actions</th></tr></thead><tbody>
+        ${rateLimits.length ? rateLimits.map((r) => `<tr><td class="v8-mono">${escapeHtml(r.pathPrefix)}</td><td>${r.limit}</td><td>${r.windowMs}ms</td><td class="text-xs text-muted">${escapeHtml([r.projectId, r.host, r.worker].filter(Boolean).join(" / ") || "Global")}</td><td><button type="button" onclick="delRlRule('${escapeHtml(r.id)}')" class="v8-btn v8-btn-danger v8-btn-sm">Delete</button></td></tr>`).join("") : `<tr><td colspan="5" class="text-center text-muted">No rate limit rules configured</td></tr>`}
+      </tbody></table></div>
+    </div>
+  </section>
+  <section class="v8-card mb-5">
+    <div class="v8-card-header"><h2 class="v8-card-title">${icon("globe", 15)}Top Client IPs & Security Events (${events.length})</h2></div>
+    <div class="v8-card-body">
+      <div class="v8-grid v8-grid-4 mb-4" style="gap:8px;align-items:end;">
+        <input id="evIp" class="v8-input v8-mono" placeholder="Filter IP">
+        <input id="evHost" class="v8-input v8-mono" placeholder="Filter Domain">
+        <select id="evAction" class="v8-select"><option value="">All Actions</option><option value="deny">deny</option><option value="rate_limited">rate_limited</option><option value="log_only">log_only</option></select>
+        <button type="button" onclick="filterSecEvents()" class="v8-btn v8-btn-sm">Filter Events</button>
+      </div>
+      <div class="v8-table-wrap"><table class="v8-table"><thead><tr><th>Time</th><th>Action</th><th>Client IP</th><th>Method & Path</th><th>Host</th><th>Reason</th></tr></thead><tbody id="secEventsBody">
+        ${events.length ? events.map((e) => `<tr><td class="text-xs text-muted v8-mono">${escapeHtml(e.timestamp.slice(0, 19).replace("T", " "))}</td><td><span class="v8-badge ${e.action === "deny" || e.action === "rate_limited" ? "v8-badge-error" : "v8-badge-info"}">${escapeHtml(e.action)}</span></td><td class="v8-mono">${escapeHtml(e.clientIp)}</td><td class="v8-mono text-xs">${escapeHtml(e.method)} ${escapeHtml(e.path)}</td><td class="text-xs">${escapeHtml(e.host || "-")}</td><td class="text-xs">${escapeHtml(e.reason)}</td></tr>`).join("") : `<tr><td colspan="6" class="text-center text-muted">No security events recorded</td></tr>`}
+      </tbody></table></div>
+    </div>
+  </section>`;
+
+  const scripts = `<script>
+    async function addSecRule(){
+      const ttl = Number(document.getElementById('secTtl').value || 0);
+      const body = {
+        action: document.getElementById('secAction').value,
+        cidr: document.getElementById('secCidr').value.trim() || undefined,
+        priority: Number(document.getElementById('secPriority').value || 100),
+        pathPrefix: document.getElementById('secPath').value.trim() || undefined,
+        host: document.getElementById('secHost').value.trim() || undefined,
+        reason: document.getElementById('secReason').value.trim() || 'Operator rule',
+        expiresAt: ttl > 0 ? new Date(Date.now() + ttl * 1000).toISOString() : undefined,
+      };
+      const r = await fetch('/admin/api/security/rules', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const d = await r.json();
+      if (d.success) location.reload(); else alert(d.error || 'Failed to add rule');
+    }
+    async function delSecRule(id){ if(!confirm('Delete security rule?')) return; const r = await fetch('/admin/api/security/rules/' + encodeURIComponent(id), { method: 'DELETE' }); const d = await r.json(); if (d.success) location.reload(); else alert(d.error); }
+    async function rollbackRules(){ if(!confirm('Rollback last rule change?')) return; const r = await fetch('/admin/api/security/rules/rollback', { method: 'POST' }); const d = await r.json(); if (d.success) location.reload(); else alert('No previous rule state to rollback'); }
+    async function addRlRule(){
+      const body = { pathPrefix: document.getElementById('rlPath').value.trim(), limit: Number(document.getElementById('rlLimit').value), windowMs: Number(document.getElementById('rlWindow').value) };
+      const r = await fetch('/admin/api/security/rate-limits', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const d = await r.json(); if (d.success) location.reload(); else alert(d.error);
+    }
+    async function delRlRule(id){ if(!confirm('Delete rate limit?')) return; const r = await fetch('/admin/api/security/rate-limits/' + encodeURIComponent(id), { method: 'DELETE' }); const d = await r.json(); if (d.success) location.reload(); else alert(d.error); }
+    async function filterSecEvents(){
+      const q = new URLSearchParams();
+      const ip = document.getElementById('evIp').value.trim(); if (ip) q.set('clientIp', ip);
+      const host = document.getElementById('evHost').value.trim(); if (host) q.set('host', host);
+      const action = document.getElementById('evAction').value; if (action) q.set('action', action);
+      const r = await fetch('/admin/api/security/events?' + q.toString());
+      const d = await r.json();
+      if (!d.success) return;
+      const body = document.getElementById('secEventsBody');
+      body.innerHTML = (d.data.events || []).map(e => '<tr><td class="text-xs text-muted v8-mono">' + (e.timestamp||'').slice(0,19).replace('T',' ') + '</td><td><span class="v8-badge ' + (e.action==='deny'||e.action==='rate_limited'?'v8-badge-error':'v8-badge-info') + '">' + e.action + '</span></td><td class="v8-mono">' + e.clientIp + '</td><td class="v8-mono text-xs">' + e.method + ' ' + e.path + '</td><td class="text-xs">' + (e.host||'-') + '</td><td class="text-xs">' + e.reason + '</td></tr>').join('') || '<tr><td colspan="6" class="text-center text-muted">No matching events</td></tr>';
+    }
+  </script>`;
+
+  return renderSimpleTablePage({
+    title: "Security Center",
+    desc: "Network Policy Engine: IPv4/IPv6 CIDR access rules, temporary blocks, per-route rate limiting, and security event logs.",
+    activeNav: "security-center",
+    section: "Security",
+    extraTopHtml: overviewHtml,
+    scripts,
+    columns: ["Priority", "Action", "CIDR / Scope", "Expires", "Reason", "Actions"],
+    rowsHtml: rules.map((r) => `<tr><td>${r.priority}</td><td><span class="v8-badge ${r.action === "deny" ? "v8-badge-error" : r.action === "allow" ? "v8-badge-success" : "v8-badge-info"}">${escapeHtml(r.action)}</span></td><td class="v8-mono text-xs">${escapeHtml([r.cidr, r.host, r.pathPrefix, r.projectId].filter(Boolean).join(" | ") || "Any")}</td><td class="text-xs text-muted">${escapeHtml(r.expiresAt ? r.expiresAt.slice(0, 19).replace("T", " ") : "Permanent")}</td><td class="text-xs">${escapeHtml(r.reason)}</td><td><button type="button" onclick="delSecRule('${escapeHtml(r.id)}')" class="v8-btn v8-btn-danger v8-btn-sm">Delete</button></td></tr>`).join(""),
+    emptyTitle: "No IP access rules configured",
+    hostname,
+  });
+}
