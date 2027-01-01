@@ -7,6 +7,21 @@ export interface WorkerListItem {
   name: string;
   size: number;
   modified?: string;
+  hits?: number;
+  wave?: number[];
+}
+
+function renderMiniWaveSvg(wave?: number[], hits = 0): string {
+  const ptsArr = wave && wave.length >= 2 ? wave : [0, 0, 0, 0, 0, 0, 0, 0];
+  const maxVal = Math.max(1, ...ptsArr);
+  const pts = ptsArr.map((v, i) => `${Math.round((i / (ptsArr.length - 1)) * 84)},${Math.round(22 - (v / maxVal) * 18)}`).join(" ");
+  return `<div class="flex items-center gap-2">
+    <svg viewBox="0 0 84 24" width="84" height="24" style="display:block;flex-shrink:0;">
+      <polygon points="0,24 ${pts} 84,24" fill="rgba(59,130,246,0.18)"/>
+      <polyline points="${pts}" fill="none" stroke="#3b82f6" stroke-width="1.8" stroke-linejoin="round"/>
+    </svg>
+    <span class="v8-mono text-xs text-muted">${hits} req</span>
+  </div>`;
 }
 
 export interface DashboardData {
@@ -342,7 +357,7 @@ export function renderDashboardOverviewPage(data: DashboardData): string {
 
 export function renderWorkersListPage(workers: WorkerListItem[], workerBaseUrl: string, hostname?: string): string {
   const rows = workers.length === 0
-    ? `<tr><td colspan="5"><div class="v8-empty">${icon("cpu", 26)}<div class="v8-empty-title">No workers found</div><p class="text-sm">Create your first worker function to get started.</p></div></td></tr>`
+    ? `<tr><td colspan="6"><div class="v8-empty">${icon("cpu", 26)}<div class="v8-empty-title">No workers found</div><p class="text-sm">Create your first worker function to get started.</p></div></td></tr>`
     : workers.map((w) => {
         const funcName = w.name.replace(/\.ts$/, "");
         const endpoint = `${workerBaseUrl}/run/${funcName}`;
@@ -351,6 +366,7 @@ export function renderWorkersListPage(workers: WorkerListItem[], workerBaseUrl: 
             <a href="/admin/worker/${encodeURIComponent(w.name)}" class="v8-mono" style="font-weight:600;color:var(--brand-indigo);">${escapeHtml(w.name)}</a>
           </td>
           <td class="v8-mono text-sm text-muted">${escapeHtml(endpoint)}</td>
+          <td>${renderMiniWaveSvg(w.wave, w.hits ?? 0)}</td>
           <td><span class="v8-badge v8-badge-success">Active</span></td>
           <td class="text-sm text-muted">${(w.size / 1024).toFixed(2)} KB${w.modified ? ` · ${escapeHtml(w.modified)}` : ""}</td>
           <td class="text-right">
@@ -383,6 +399,7 @@ export function renderWorkersListPage(workers: WorkerListItem[], workerBaseUrl: 
             <tr>
               <th>Worker Name</th>
               <th>Endpoint</th>
+              <th>Traffic</th>
               <th>Status</th>
               <th>File Info</th>
               <th class="text-right">Actions</th>
@@ -830,17 +847,18 @@ export function renderWorkerEditorPage(
 // ============================================================================
 
 export function renderPagesManagerPage(
-  projects: PageProject[],
+  projects: Array<PageProject & { hits?: number; wave?: number[] }>,
   getProjectBaseUrl: (projectName: string) => string,
   hostname?: string,
 ): string {
   const rows = projects.length === 0
-    ? `<tr><td colspan="4"><div class="v8-empty">${icon("globe", 26)}<div class="v8-empty-title">No Pages projects yet</div><p class="text-sm">Upload a ZIP archive of your static site (dist/) to deploy.</p></div></td></tr>`
+    ? `<tr><td colspan="5"><div class="v8-empty">${icon("globe", 26)}<div class="v8-empty-title">No Pages projects yet</div><p class="text-sm">Upload a ZIP archive of your static site (dist/) to deploy.</p></div></td></tr>`
     : projects.map((p) => {
         const url = getProjectBaseUrl(p.name);
         return `<tr>
           <td class="v8-mono"><strong>${escapeHtml(p.name)}</strong></td>
           <td><span class="v8-badge v8-badge-neutral">${p.files} items</span></td>
+          <td>${renderMiniWaveSvg(p.wave, p.hits ?? 0)}</td>
           <td><a href="${escapeHtml(url)}" target="_blank" class="v8-mono text-sm" style="color:var(--secondary-blue);">${escapeHtml(url)} ${icon("external-link", 12)}</a></td>
           <td class="text-right">
             <div class="flex items-center gap-2" style="justify-content:flex-end;">
@@ -897,6 +915,7 @@ export function renderPagesManagerPage(
             <tr>
               <th>Project Name</th>
               <th>Files</th>
+              <th>Traffic</th>
               <th>Website URL</th>
               <th class="text-right">Actions</th>
             </tr>

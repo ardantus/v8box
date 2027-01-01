@@ -287,7 +287,122 @@ export function renderAppShell(options: ShellOptions): string {
       setTimeout(function() { el.remove(); }, 3200);
     }
 
+    function v8InitTables() {
+      document.querySelectorAll('table.v8-table').forEach(function(table, idx) {
+        if (table.dataset.v8Enhanced) return;
+        var tbody = table.querySelector('tbody');
+        if (!tbody) return;
+        var allRows = Array.from(tbody.querySelectorAll('tr'));
+        if (allRows.length === 0) return;
+        table.dataset.v8Enhanced = '1';
+
+        var badges = new Set();
+        allRows.forEach(function(r) {
+          r.querySelectorAll('.v8-badge').forEach(function(b) {
+            var t = (b.textContent || '').trim();
+            if (t && t.length <= 24) badges.add(t);
+          });
+        });
+
+        var toolbar = document.createElement('div');
+        toolbar.className = 'v8-table-toolbar';
+        toolbar.style.cssText = 'display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;padding:10px 14px;border-bottom:1px solid var(--border);background:var(--bg-subtle,transparent);';
+
+        var left = document.createElement('div');
+        left.style.cssText = 'display:flex;flex-wrap:wrap;gap:8px;align-items:center;flex:1;';
+
+        var search = document.createElement('input');
+        search.type = 'search';
+        search.className = 'v8-input v8-table-search';
+        search.placeholder = 'Search table...';
+        search.style.cssText = 'max-width:240px;padding:6px 10px;font-size:12px;';
+        left.appendChild(search);
+
+        var filter = document.createElement('select');
+        filter.className = 'v8-select v8-table-filter';
+        filter.style.cssText = 'max-width:160px;padding:6px 10px;font-size:12px;';
+        var optAll = document.createElement('option');
+        optAll.value = '';
+        optAll.textContent = 'All Status/Type';
+        filter.appendChild(optAll);
+        Array.from(badges).sort().forEach(function(b) {
+          var o = document.createElement('option');
+          o.value = b.toLowerCase();
+          o.textContent = b;
+          filter.appendChild(o);
+        });
+        if (badges.size > 0) left.appendChild(filter);
+
+        var right = document.createElement('div');
+        right.style.cssText = 'display:flex;gap:8px;align-items:center;font-size:12px;';
+
+        var sizeSel = document.createElement('select');
+        sizeSel.className = 'v8-select v8-table-size';
+        sizeSel.style.cssText = 'width:auto;padding:5px 8px;font-size:12px;';
+        [10, 25, 50, 9999].forEach(function(n) {
+          var o = document.createElement('option');
+          o.value = String(n);
+          o.textContent = n === 9999 ? 'All' : n + ' / page';
+          sizeSel.appendChild(o);
+        });
+        right.appendChild(sizeSel);
+
+        var info = document.createElement('span');
+        info.className = 'text-xs text-muted';
+        right.appendChild(info);
+
+        var prevBtn = document.createElement('button');
+        prevBtn.type = 'button';
+        prevBtn.className = 'v8-btn v8-btn-sm';
+        prevBtn.textContent = 'Prev';
+        var nextBtn = document.createElement('button');
+        nextBtn.type = 'button';
+        nextBtn.className = 'v8-btn v8-btn-sm';
+        nextBtn.textContent = 'Next';
+        right.appendChild(prevBtn);
+        right.appendChild(nextBtn);
+
+        toolbar.appendChild(left);
+        toolbar.appendChild(right);
+        table.parentNode.insertBefore(toolbar, table);
+
+        var page = 1;
+        function render() {
+          var q = search.value.trim().toLowerCase();
+          var f = filter.value.trim().toLowerCase();
+          var perPage = Number(sizeSel.value) || 10;
+          var matched = allRows.filter(function(r) {
+            var txt = (r.textContent || '').toLowerCase();
+            if (q && !txt.includes(q)) return false;
+            if (f && !txt.includes(f)) return false;
+            return true;
+          });
+          var totalPages = Math.max(1, Math.ceil(matched.length / perPage));
+          if (page > totalPages) page = totalPages;
+          var start = (page - 1) * perPage;
+          var end = start + perPage;
+          allRows.forEach(function(r) { r.style.display = 'none'; });
+          matched.slice(start, end).forEach(function(r) { r.style.display = ''; });
+          info.textContent = matched.length + ' items · Page ' + page + '/' + totalPages;
+          prevBtn.disabled = page <= 1;
+          nextBtn.disabled = page >= totalPages;
+        }
+
+        search.addEventListener('input', function() { page = 1; render(); });
+        filter.addEventListener('change', function() { page = 1; render(); });
+        sizeSel.addEventListener('change', function() { page = 1; render(); });
+        prevBtn.addEventListener('click', function() { if (page > 1) { page--; render(); } });
+        nextBtn.addEventListener('click', function() { page++; render(); });
+        render();
+      });
+    }
+
     updateThemeIcons();
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', v8InitTables);
+    } else {
+      v8InitTables();
+    }
   </script>
   ${options.scripts || ""}
 </body>

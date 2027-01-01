@@ -258,6 +258,12 @@ export class ApiTokenStore {
   list(): Omit<ApiTokenRecord, "tokenHash">[] {
     return Array.from(this.tokens.values()).map(({ tokenHash: _hidden, ...safe }) => safe);
   }
+
+  delete(id: string): boolean {
+    const deleted = this.tokens.delete(id);
+    if (deleted) this.save();
+    return deleted;
+  }
 }
 
 // ============================================================================
@@ -312,6 +318,11 @@ export class AuditLogger {
     if (!fs.existsSync(this.filePath)) return [];
     const lines = fs.readFileSync(this.filePath, "utf8").split("\n").filter(Boolean);
     return lines.slice(-limit).map((l) => JSON.parse(l) as AuditEvent);
+  }
+
+  clear(): void {
+    fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
+    fs.writeFileSync(this.filePath, "", "utf8");
   }
 }
 

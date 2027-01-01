@@ -211,6 +211,7 @@ export function renderTokensPage(tokens: Array<{ id: string; name: string; prefi
   const scripts = `<script>
     async function addTk(){const name=document.getElementById('tkName').value.trim();if(!name)return alert('Token name required');const r=await fetch('/admin/api/tokens',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name,scopes:['admin:*']})});const d=await r.json();if(d.success){document.getElementById('tkOut').innerHTML='<div class="v8-alert v8-alert-success">Copy token now (shown once): <code class="v8-mono">'+d.data.token+'</code></div>';}else alert(d.error);}
     async function revTk(id){if(!confirm('Revoke this token?'))return;const r=await fetch('/admin/api/tokens/'+id,{method:'DELETE'});const d=await r.json();if(d.success)location.reload();else alert(d.error);}
+    async function delTk(id){if(!confirm('Permanently delete this token?'))return;const r=await fetch('/admin/api/tokens/'+encodeURIComponent(id)+'?purge=1',{method:'DELETE'});const d=await r.json();if(d.success)location.reload();else alert(d.error);}
   </script>`;
   return renderSimpleTablePage({
     title: "API Tokens",
@@ -220,7 +221,7 @@ export function renderTokensPage(tokens: Array<{ id: string; name: string; prefi
     extraTopHtml: formHtml,
     scripts,
     columns: ["Name", "Prefix", "Scopes", "Status", "Actions"],
-    rowsHtml: tokens.map((t) => `<tr><td><strong>${escapeHtml(t.name)}</strong></td><td class="v8-mono">${escapeHtml(t.prefix)}...</td><td class="v8-mono text-xs">${escapeHtml(t.scopes.join(", "))}</td><td><span class="v8-badge ${t.revokedAt ? "v8-badge-error" : "v8-badge-success"}">${t.revokedAt ? "Revoked" : "Active"}</span></td><td>${t.revokedAt ? "-" : `<button type="button" onclick="revTk('${escapeHtml(t.id)}')" class="v8-btn v8-btn-danger v8-btn-sm">Revoke</button>`}</td></tr>`).join(""),
+    rowsHtml: tokens.map((t) => `<tr><td><strong>${escapeHtml(t.name)}</strong></td><td class="v8-mono">${escapeHtml(t.prefix)}...</td><td class="v8-mono text-xs">${escapeHtml(t.scopes.join(", "))}</td><td><span class="v8-badge ${t.revokedAt ? "v8-badge-error" : "v8-badge-success"}">${t.revokedAt ? "Revoked" : "Active"}</span></td><td class="flex gap-2">${t.revokedAt ? "" : `<button type="button" onclick="revTk('${escapeHtml(t.id)}')" class="v8-btn v8-btn-sm">Revoke</button>`}<button type="button" onclick="delTk('${escapeHtml(t.id)}')" class="v8-btn v8-btn-danger v8-btn-sm">Delete</button></td></tr>`).join(""),
     emptyTitle: "No API tokens created yet",
     hostname,
   });
@@ -247,11 +248,15 @@ export function renderSecretsPage(secrets: Array<{ projectId: string; environmen
 }
 
 export function renderAuditPage(events: AuditEvent[], hostname?: string): string {
+  const extraTopHtml = `<section class="v8-card mb-5"><div class="v8-card-header"><h2 class="v8-card-title">${icon("trash", 15)}Audit Log Maintenance</h2><button type="button" onclick="clearAudit()" class="v8-btn v8-btn-danger v8-btn-sm">Clear Audit Logs</button></div></section>`;
+  const scripts = `<script>async function clearAudit(){if(!confirm('Clear all audit logs?'))return;const r=await fetch('/admin/api/audit',{method:'DELETE'});const d=await r.json();if(d.success)location.reload();else alert(d.error);}</script>`;
   return renderSimpleTablePage({
     title: "Audit Logs",
-    desc: "Structured append-only administrative audit trail with automatic secret redaction.",
+    desc: "Structured administrative audit trail with automatic secret redaction, search, filter, paging, and clear.",
     activeNav: "audit-logs",
     section: "Security",
+    extraTopHtml,
+    scripts,
     columns: ["Timestamp", "Actor", "Action", "Resource", "Status"],
     rowsHtml: events.map((e) => `<tr><td class="v8-mono text-xs">${escapeHtml(e.timestamp)}</td><td>${escapeHtml(e.actor)}</td><td class="v8-mono text-sm">${escapeHtml(e.action)}</td><td class="v8-mono text-sm">${escapeHtml(e.resource)}</td><td><span class="v8-badge ${e.status === "success" ? "v8-badge-success" : "v8-badge-error"}">${escapeHtml(e.status)}</span></td></tr>`).join(""),
     emptyTitle: "No audit events recorded yet",
@@ -260,11 +265,16 @@ export function renderAuditPage(events: AuditEvent[], hostname?: string): string
 }
 
 export function renderObservabilityPage(summary: { totalRequests: number; errorCount: number; avgLatencyMs: number }, events: TelemetryEvent[], hostname?: string): string {
+  const buckets = Array.from({ length: 16 }, () => 0);
+  events.slice(-64).forEach((e, idx) => { buckets[idx % 16] += Math.max(1, Math.round(e.durationMs || 1)); });
+  const maxVal = Math.max(1, ...buckets);
+  const pts = buckets.map((v, i) => `${Math.round((i / 15) * 560)},${Math.round(70 - (v / maxVal) * 58)}`).join(" ");
+  const waveSvg = `<section class="v8-card mb-5"><div class="v8-card-header"><h2 class="v8-card-title">${icon("activity", 15)}Traffic &amp; Latency Wave</h2><span class="text-xs text-muted">${events.length} recent requests</span></div><div class="v8-card-body"><svg viewBox="0 0 560 76" style="width:100%;height:76px;display:block;"><defs><linearGradient id="v8WaveGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#3b82f6" stop-opacity="0.35"/><stop offset="100%" stop-color="#3b82f6" stop-opacity="0.02"/></linearGradient></defs><polygon points="0,76 ${pts} 560,76" fill="url(#v8WaveGrad)"/><polyline points="${pts}" fill="none" stroke="#3b82f6" stroke-width="2.2" stroke-linejoin="round"/></svg></div></section>`;
   const statsHtml = `<div class="v8-grid v8-grid-3 mb-5">
     <div class="v8-stat"><div class="v8-stat-label"><span>Recorded Requests</span></div><div class="v8-stat-value">${summary.totalRequests}</div></div>
     <div class="v8-stat"><div class="v8-stat-label"><span>Errors (4xx/5xx)</span></div><div class="v8-stat-value">${summary.errorCount}</div></div>
     <div class="v8-stat"><div class="v8-stat-label"><span>Avg Latency</span></div><div class="v8-stat-value">${summary.avgLatencyMs} ms</div></div>
-  </div>`;
+  </div>${waveSvg}`;
   return renderSimpleTablePage({
     title: "Logs & Metrics",
     desc: "Real request telemetry and Prometheus-compatible metrics (/metrics).",

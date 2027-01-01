@@ -710,15 +710,21 @@ app.post("/admin/api/tokens", adminAuth, async (c) => {
 
 app.delete("/admin/api/tokens/:id", adminAuth, (c) => {
     const id = c.req.param("id");
-    const ok = apiTokenStore.revoke(id);
+    const purge = c.req.query("purge") === "1" || c.req.query("purge") === "true";
+    const ok = purge ? apiTokenStore.delete(id) : apiTokenStore.revoke(id);
     if (!ok) return c.json<ApiResponse>({ success: false, error: "Token not found" }, 404);
-    auditLogger.record({ actor: String(c.get("actor") || "admin"), action: "token.revoke", resource: id, status: "success" });
+    auditLogger.record({ actor: String(c.get("actor") || "admin"), action: purge ? "token.delete" : "token.revoke", resource: id, status: "success" });
     return c.json<ApiResponse>({ success: true });
 });
 
 app.get("/admin/api/audit", adminAuth, (c) => {
     const limit = Math.min(Math.max(Number(c.req.query("limit") || "50"), 1), 500);
     return c.json<ApiResponse>({ success: true, data: { events: auditLogger.recent(limit) } });
+});
+
+app.delete("/admin/api/audit", adminAuth, (c) => {
+    auditLogger.clear();
+    return c.json<ApiResponse>({ success: true });
 });
 
 app.get("/admin/api/projects", adminAuth, (c) => {
@@ -860,15 +866,22 @@ app.get("/admin", adminAuth, async (c) => {
 app.get("/admin/workers", adminAuth, async (c) => {
     const hostname = c.get("hostname") || "";
     const workers: WorkerListItem[] = [];
+    const recentTel = telemetryStore.recent(500);
     try {
         await ensureDir("./functions");
         for await (const entry of Deno.readDir("./functions")) {
             if (entry.isFile && entry.name.endsWith(".ts")) {
                 const stat = await Deno.stat(`./functions/${entry.name}`);
+                const slug = entry.name.replace(/\.ts$/, "");
+                const matched = recentTel.filter((t) => t.path.includes(`/run/${slug}`) || t.path.includes(`/fn/${slug}`));
+                const wave = Array.from({ length: 8 }, () => 0);
+                matched.forEach((m, i) => { wave[i % 8] += 1; });
                 workers.push({
                     name: entry.name,
                     size: stat.size,
                     modified: stat.mtime ? stat.mtime.toISOString().slice(0, 16).replace("T", " ") : undefined,
+                    hits: matched.length,
+                    wave,
                 });
             }
         }
@@ -1464,7 +1477,7 @@ app.get("/admin/api/routes/caddy-config",adminAuth,c=>{try{return c.text(renderC
 app.get("/admin/routes", adminAuth, (c) => c.html(renderRoutesPage(routeRegistry.list(), c.get("hostname") || "")));
 app.get("/admin/tokens", adminAuth, (c) => c.html(renderTokensPage(apiTokenStore.list(), c.get("hostname") || "")));
 app.get("/admin/secrets", adminAuth, (c) => c.html(renderSecretsPage(secretStore.listMasked(), c.get("hostname") || "")));
-app.get("/admin/audit", adminAuth, (c) => c.html(renderAuditPage(auditLogger.recent(50), c.get("hostname") || "")));
+app.get("/admin/audit", adminAuth, (c) => c.html(renderAuditPage(auditLogger.recent(500).reverse(), c.get("hostname") || "")));
 app.get("/admin/observability", adminAuth, (c) => c.html(renderObservabilityPage(telemetryStore.summarize(), telemetryStore.recent(50), c.get("hostname") || "")));
 app.get("/admin/api/deployments", adminAuth, (c) => c.json({success:true,data:deploymentStore.list()}));
 app.get("/admin/deployments", adminAuth, (c) => c.html(renderDeploymentsPage(deploymentStore.list(), c.get("hostname") || "")));
@@ -2792,7 +2805,14 @@ function getWorkerEditorPage(name: string, code: string, logs: string[], host = 
 }
 
 function getPagesManagerPage(projects: PageProject[], host = ""): string {
-    return renderPagesManagerPage(projects, (projectName) => getProjectBaseUrl(projectName, host));
+    const recentTel = telemetryStore.recent(500);
+    const projectsWithMetrics = projects.map((p) => {
+        const matched = recentTel.filter((t) => t.path.includes(`/pages/${p.name}`) || t.path.includes(`/${p.name}/`));
+        const wave = Array.from({ length: 8 }, () => 0);
+        matched.forEach((_m, i) => { wave[i % 8] += 1; });
+        return { ...p, hits: matched.length, wave };
+    });
+    return renderPagesManagerPage(projectsWithMetrics, (projectName) => getProjectBaseUrl(projectName, host));
 }
 
 function getDatabaseExplorerPage(): string {
