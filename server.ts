@@ -1313,6 +1313,11 @@ app.post("/admin/api/backups/:id/restore-preview", adminAuth, (c) => {
         return c.json({ success: true, data: { ...result, directory, appliedToLiveData: false } });
     } catch(e) { return c.json({ success:false,error:String(e) }, 400); }
 });
+app.delete("/admin/api/backups/:id", adminAuth, (c) => {
+    const deleted = backupManager.deleteBackup(c.req.param("id"));
+    if (!deleted) return c.json({ success: false, error: "Backup not found" }, 404);
+    return c.json({ success: true });
+});
 
 // Active Platform UI Routes (M02-M17)
 app.get("/admin/projects", adminAuth, (c) => c.html(renderProjectsPage(projectStore.list(), c.get("hostname") || "")));
@@ -1427,6 +1432,11 @@ app.post("/admin/api/deployments", adminAuth, async (c) => {
 
 app.post("/admin/api/deployments/:id/promote", adminAuth, async(c)=>activateDeployment(c,true));
 app.post("/admin/api/deployments/:id/rollback", adminAuth, async(c)=>activateDeployment(c,false));
+app.delete("/admin/api/deployments/:id", adminAuth, (c) => {
+    const deleted = deploymentStore.delete(c.req.param("id"));
+    if (!deleted) return c.json({ success: false, error: "Deployment not found" }, 404);
+    return c.json({ success: true });
+});
 async function activateDeployment(c:Context,promote:boolean) {
     try {
         const { record, content } = deploymentStore.readArtifact(c.req.param("id"));

@@ -120,4 +120,13 @@ export class BackupManager {
     }
     return { restoredFiles: manifest.files.length };
   }
+
+  deleteBackup(backupId: string): boolean {
+    if (!/^v8box-backup-[a-zA-Z0-9-]+$/.test(backupId)) return false;
+    const base = path.resolve(this.backupsDir);
+    const root = path.resolve(base, backupId);
+    if (!root.startsWith(base + path.sep) || !fs.existsSync(root)) return false;
+    fs.rmSync(root, { recursive: true, force: true });
+    return true;
+  }
 }

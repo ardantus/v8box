@@ -139,4 +139,23 @@ export class DeploymentStore {
     this.save();
     return target;
   }
+
+  delete(deploymentId: string): boolean {
+    const idx = this.deployments.findIndex((d) => d.id === deploymentId);
+    if (idx === -1) return false;
+    const [removed] = this.deployments.splice(idx, 1);
+    if (removed?.artifactPath && fs.existsSync(removed.artifactPath)) {
+      try {
+        const realArtifact = fs.realpathSync(removed.artifactPath);
+        const realDir = fs.realpathSync(this.artifactsDir);
+        if (realArtifact.startsWith(realDir + path.sep)) {
+          fs.rmSync(realArtifact, { force: true });
+        }
+      } catch {
+        // ignore cleanup errors
+      }
+    }
+    this.save();
+    return true;
+  }
 }
