@@ -462,8 +462,11 @@ export function renderWorkerEditorPage(
         <div class="flex items-center gap-2 mb-3">
           <a href="/admin/workers" class="v8-btn v8-btn-ghost v8-btn-sm">${icon("arrow-left", 14)}Workers</a>
         </div>
-        <h1 class="v8-page-title v8-mono">${escapeHtml(name)}</h1>
-        <p class="v8-page-desc">Endpoint: <span class="v8-mono">${escapeHtml(endpointDisplay)}</span></p>
+        <div class="flex items-center gap-2 flex-wrap">
+          <input id="workerNameInput" type="text" value="${escapeHtml(name.replace(/\.ts$/, ""))}" placeholder="worker-name" class="v8-input v8-mono" style="max-width:260px;font-size:1.1rem;font-weight:700;" oninput="updateWorkerNamePreview()" />
+          <span class="v8-mono text-sm" style="color:var(--text-muted);">.ts</span>
+        </div>
+        <p class="v8-page-desc">Endpoint: <span id="workerEndpointDisplay" class="v8-mono">${escapeHtml(endpointDisplay)}</span></p>
       </div>
       <div class="flex items-center gap-2 flex-wrap">
         <button type="button" onclick="copyCode()" class="v8-btn">${icon("copy", 14)}Copy Code</button>
@@ -692,19 +695,42 @@ export function renderWorkerEditorPage(
       }
     }
 
+    function getTargetWorkerName() {
+      const raw = (document.getElementById('workerNameInput')?.value || '${name}').trim().replace(/\.ts$/i, '');
+      return raw;
+    }
+
+    function updateWorkerNamePreview() {
+      const funcName = getTargetWorkerName() || 'new';
+      const ep = document.getElementById('workerEndpointDisplay');
+      if (ep) {
+        ep.textContent = ep.textContent.replace(/\/run\/[^/?#]+$/, '/run/' + funcName);
+      }
+    }
+
     async function saveCode() {
       const code = document.getElementById('code').value;
       const msg = document.getElementById('message');
+      const baseName = getTargetWorkerName();
+      if (!/^[a-zA-Z0-9_-]+$/.test(baseName)) {
+        msg.innerHTML = '<div class="v8-alert v8-alert-error">Invalid worker name. Use letters, numbers, hyphens, or underscores.</div>';
+        return;
+      }
+      const targetName = baseName + '.ts';
       try {
-        const res = await fetch('/admin/worker/${name}', {
+        const res = await fetch('/admin/worker/' + encodeURIComponent(targetName), {
           method: 'POST',
           headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
           body: 'code=' + encodeURIComponent(code)
         });
         const data = await res.json();
         if (data.success) {
-          msg.innerHTML = '<div class="v8-alert v8-alert-success">Saved successfully!</div>';
+          msg.innerHTML = '<div class="v8-alert v8-alert-success">Saved successfully as ' + targetName + '!</div>';
           showToast('Worker saved', 'success');
+          if (targetName !== '${name}') {
+            window.location.href = '/admin/worker/' + encodeURIComponent(targetName);
+            return;
+          }
           setTimeout(() => msg.innerHTML = '', 3000);
         } else {
           msg.innerHTML = '<div class="v8-alert v8-alert-error">Error: ' + data.error + '</div>';
@@ -716,7 +742,7 @@ export function renderWorkerEditorPage(
 
     async function testWorker() {
       switchWorkerTab('test');
-      const funcName = '${name}'.replace('.ts', '');
+      const funcName = getTargetWorkerName() || '${name}'.replace('.ts', '');
       const method = (document.getElementById('testMethod')?.value || 'GET').toUpperCase();
       const qs = (document.getElementById('testQuery')?.value || '').trim();
       const rawBody = (document.getElementById('testBody')?.value || '').trim();
