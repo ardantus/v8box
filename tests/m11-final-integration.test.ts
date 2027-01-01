@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -8,6 +9,8 @@ import { AiGatewayService } from "../core/ai-gateway.ts";
 import { DurableWorkflowEngine } from "../core/workflows.ts";
 import { ScopedCacheStore } from "../core/cache.ts";
 import { BuildPipeline } from "../core/build-runner.ts";
+import { BackupManager } from "../core/backup.ts";
+import { encryptBackupPayload, decryptBackupPayload } from "../core/audit-chain.ts";
 
 test("M11: NetworkPolicyEngine validates CIDR, filters events, and reports honest WAF status", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "v8box-m11-net-"));
@@ -108,6 +111,45 @@ test("M11: Contract validation for DurableWorkflowEngine.listRuns, ScopedCacheSt
   const repo = bp.registerRepo({ projectId: "proj-a", targetType: "worker", targetName: "w1", repoUrl: "https://example.com/repo.git", branch: "main", entrypoint: "index.ts", webhookSecret: "sec" });
   assert.equal(repo.entrypoint, "index.ts");
   assert.equal(bp.listRepos("proj-a").length, 1);
+
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("M11: Full encrypted backup archive uses entry.relPath, binary Uint8Array, removes plaintext data, and verifies SHA-256", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "v8box-m11-enc-backup-"));
+  const srcDir = path.join(dir, "functions");
+  fs.mkdirSync(srcDir, { recursive: true });
+  fs.writeFileSync(path.join(srcDir, "hello.ts"), "export default { fetch: () => new Response('hi') };", "utf8");
+
+  const backupsDir = path.join(dir, "backups");
+  const bm = new BackupManager(backupsDir);
+  const manifest = bm.createBackup([{ label: "functions", dir: srcDir }]);
+  assert.equal(manifest.files.length, 1);
+  assert.ok(manifest.files[0].relPath.endsWith("hello.ts"));
+
+  const backupDir = path.join(backupsDir, manifest.id);
+  const files: Record<string, string> = {};
+  for (const entry of manifest.files) {
+    const raw = fs.readFileSync(path.join(backupDir, "data", entry.relPath));
+    files[entry.relPath] = raw.toString("base64");
+  }
+  const key = "super-secret-backup-key-1234";
+  const encrypted = encryptBackupPayload(new Uint8Array(Buffer.from(JSON.stringify({ manifest, files }), "utf8")), key);
+  fs.writeFileSync(path.join(backupDir, "backup.enc"), encrypted);
+  fs.rmSync(path.join(backupDir, "data"), { recursive: true, force: true });
+  fs.writeFileSync(path.join(backupDir, "manifest.json"), JSON.stringify({ ...manifest, encrypted: true, archiveFile: "backup.enc" }));
+
+  // Listing still works while plaintext data/ is gone
+  assert.equal(fs.existsSync(path.join(backupDir, "data")), false);
+  assert.equal(bm.listBackups().length, 1);
+
+  // Decrypt & verify SHA-256
+  const decrypted = decryptBackupPayload(fs.readFileSync(path.join(backupDir, "backup.enc")), key);
+  const parsed = JSON.parse(Buffer.from(decrypted).toString("utf8")) as { manifest: typeof manifest; files: Record<string, string> };
+  for (const f of parsed.manifest.files) {
+    const hash = crypto.createHash("sha256").update(Buffer.from(parsed.files[f.relPath], "base64")).digest("hex");
+    assert.equal(hash, f.sha256);
+  }
 
   fs.rmSync(dir, { recursive: true, force: true });
 });

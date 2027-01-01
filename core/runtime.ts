@@ -302,7 +302,7 @@ export class WorkerdRuntimeManager implements WorkerRuntimeAdapter {
     const checked = this.validateConfig(cfg);
     if (!checked.ok) throw new Error(checked.error);
     const bindings = Object.values(cfg.bindings || {});
-    const allowedBindingTypes = ["ENV", "SECRETS", "DB", "KV_NAMESPACE", "R2_BUCKET", "QUEUE", "DURABLE_OBJECT", "AI", "SERVICE", "ASSETS", "ANALYTICS", "VECTORIZE"];
+    const allowedBindingTypes = ["ENV", "SECRETS", "DB", "KV_NAMESPACE", "R2_BUCKET", "QUEUE", "DURABLE_OBJECT", "AI", "SERVICE", "ASSETS", "ANALYTICS", "VECTORIZE", "CACHE"];
     if (bindings.some((b) => !allowedBindingTypes.includes(b.type))) throw new Error("Unsupported binding");
     if (bindings.some((b) => !["ENV", "SECRETS"].includes(b.type)) && !dispatch) throw new Error("Data bindings require dispatcher");
     if (!fs.existsSync(this.binaryPath)) throw new Error("Workerd binary unavailable");

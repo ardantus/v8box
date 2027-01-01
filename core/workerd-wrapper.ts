@@ -42,6 +42,7 @@ function wrap(nativeEnv){
   else if(type==="ASSETS")env[name]={fetch:async(input,init)=>{const req=new Request(input,init);const r=await call(name,"fetch",{url:req.url,method:req.method,headers:[...req.headers]});return new Response([204,205,304].includes(r.status)||req.method==="HEAD"?null:Uint8Array.from(atob(r.body),c=>c.charCodeAt(0)),{status:r.status,headers:r.headers});}};
   else if(type==="ANALYTICS")env[name]={writeDataPoint:(point)=>call(name,"writeDataPoint",point)};
   else if(type==="VECTORIZE")env[name]={upsert:(vectors)=>call(name,"upsert",vectors),query:(vector,opts)=>call(name,"query",vector,opts),deleteByIds:(ids)=>call(name,"deleteByIds",ids)};
+  else if(type==="CACHE")env[name]={put:(key,payload)=>call(name,"put",key,payload),match:(key)=>call(name,"match",key),delete:(key)=>call(name,"delete",key)};
  }
  return {env,call};
 }

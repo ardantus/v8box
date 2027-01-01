@@ -9,6 +9,10 @@ export type BindingType =
   | "DURABLE_OBJECT"
   | "ASSETS"
   | "SERVICE"
+  | "AI"
+  | "ANALYTICS"
+  | "VECTORIZE"
+  | "CACHE"
   | "ENV"
   | "SECRETS";
 
