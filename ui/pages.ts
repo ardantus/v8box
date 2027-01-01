@@ -696,15 +696,18 @@ export function renderWorkerEditorPage(
     }
 
     function getTargetWorkerName() {
-      const raw = (document.getElementById('workerNameInput')?.value || '${name}').trim().replace(/\.ts$/i, '');
-      return raw;
+      const raw = (document.getElementById('workerNameInput')?.value || '${name}').trim();
+      return raw.toLowerCase().endsWith('.ts') ? raw.slice(0, -3) : raw;
     }
 
     function updateWorkerNamePreview() {
       const funcName = getTargetWorkerName() || 'new';
       const ep = document.getElementById('workerEndpointDisplay');
       if (ep) {
-        ep.textContent = ep.textContent.replace(/\/run\/[^/?#]+$/, '/run/' + funcName);
+        const idx = ep.textContent.indexOf('/run/');
+        if (idx !== -1) {
+          ep.textContent = ep.textContent.slice(0, idx) + '/run/' + funcName;
+        }
       }
     }
 
