@@ -1478,7 +1478,19 @@ app.get("/admin/routes", adminAuth, (c) => c.html(renderRoutesPage(routeRegistry
 app.get("/admin/tokens", adminAuth, (c) => c.html(renderTokensPage(apiTokenStore.list(), c.get("hostname") || "")));
 app.get("/admin/secrets", adminAuth, (c) => c.html(renderSecretsPage(secretStore.listMasked(), c.get("hostname") || "")));
 app.get("/admin/audit", adminAuth, (c) => c.html(renderAuditPage(auditLogger.recent(500).reverse(), c.get("hostname") || "")));
-app.get("/admin/observability", adminAuth, (c) => c.html(renderObservabilityPage(telemetryStore.summarize(), telemetryStore.recent(50), c.get("hostname") || "")));
+app.get("/admin/observability", adminAuth, (c) => {
+  const rawRange = c.req.query("range") || "1h";
+  const range = (["1h", "24h", "7d", "30d"].includes(rawRange) ? rawRange : "1h") as "1h" | "24h" | "7d" | "30d";
+  return c.html(renderObservabilityPage(
+    telemetryStore.summarize(),
+    telemetryStore.recent(50),
+    c.get("hostname") || "",
+    {
+      timeSeries: telemetryStore.queryTimeSeries({ range }),
+      poolMetrics: workerdManager.getPoolMetrics(),
+    },
+  ));
+});
 app.get("/admin/api/deployments", adminAuth, (c) => c.json({success:true,data:deploymentStore.list()}));
 app.get("/admin/deployments", adminAuth, (c) => c.html(renderDeploymentsPage(deploymentStore.list(), c.get("hostname") || "")));
 

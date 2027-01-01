@@ -264,20 +264,56 @@ export function renderAuditPage(events: AuditEvent[], hostname?: string): string
   });
 }
 
-export function renderObservabilityPage(summary: { totalRequests: number; errorCount: number; avgLatencyMs: number }, events: TelemetryEvent[], hostname?: string): string {
-  const buckets = Array.from({ length: 16 }, () => 0);
-  events.slice(-64).forEach((e, idx) => { buckets[idx % 16] += Math.max(1, Math.round(e.durationMs || 1)); });
-  const maxVal = Math.max(1, ...buckets);
-  const pts = buckets.map((v, i) => `${Math.round((i / 15) * 560)},${Math.round(70 - (v / maxVal) * 58)}`).join(" ");
-  const waveSvg = `<section class="v8-card mb-5"><div class="v8-card-header"><h2 class="v8-card-title">${icon("activity", 15)}Traffic &amp; Latency Wave</h2><span class="text-xs text-muted">${events.length} recent requests</span></div><div class="v8-card-body"><svg viewBox="0 0 560 76" style="width:100%;height:76px;display:block;"><defs><linearGradient id="v8WaveGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#3b82f6" stop-opacity="0.35"/><stop offset="100%" stop-color="#3b82f6" stop-opacity="0.02"/></linearGradient></defs><polygon points="0,76 ${pts} 560,76" fill="url(#v8WaveGrad)"/><polyline points="${pts}" fill="none" stroke="#3b82f6" stroke-width="2.2" stroke-linejoin="round"/></svg></div></section>`;
-  const statsHtml = `<div class="v8-grid v8-grid-3 mb-5">
-    <div class="v8-stat"><div class="v8-stat-label"><span>Recorded Requests</span></div><div class="v8-stat-value">${summary.totalRequests}</div></div>
-    <div class="v8-stat"><div class="v8-stat-label"><span>Errors (4xx/5xx)</span></div><div class="v8-stat-value">${summary.errorCount}</div></div>
-    <div class="v8-stat"><div class="v8-stat-label"><span>Avg Latency</span></div><div class="v8-stat-value">${summary.avgLatencyMs} ms</div></div>
-  </div>${waveSvg}`;
+export function renderObservabilityPage(
+  summary: { totalRequests: number; errorCount: number; errors4xx?: number; errors5xx?: number; avgLatencyMs: number; p95LatencyMs?: number; p99LatencyMs?: number },
+  events: TelemetryEvent[],
+  hostname?: string,
+  extra?: {
+    timeSeries?: {
+      range: string;
+      from: string;
+      to: string;
+      p50LatencyMs: number;
+      p95LatencyMs: number;
+      p99LatencyMs: number;
+      buckets: Array<{ bucketStart: string; requests: number; errors4xx: number; errors5xx: number; p95LatencyMs: number }>;
+    };
+    poolMetrics?: {
+      coldStarts: number;
+      warmHits: number;
+      activeInvocations: number;
+      poolSize: number;
+      maxPoolSize: number;
+      crashedReaped: number;
+      cpuMetricSupport: string;
+    };
+  },
+): string {
+  const ts = extra?.timeSeries;
+  const activeRange = ts?.range || "1h";
+  const seriesBuckets = ts?.buckets?.length ? ts.buckets : [{ bucketStart: new Date().toISOString(), requests: 0, errors4xx: 0, errors5xx: 0, p95LatencyMs: 0 }];
+  const maxReq = Math.max(1, ...seriesBuckets.map((b) => b.requests));
+  const denom = Math.max(1, seriesBuckets.length - 1);
+  const pts = seriesBuckets.map((b, i) => `${Math.round((i / denom) * 560)},${Math.round(70 - (b.requests / maxReq) * 58)}`).join(" ");
+  const rangeLinks = (["1h", "24h", "7d", "30d"] as const)
+    .map((r) => `<a href="/admin/observability?range=${r}" class="v8-btn v8-btn-sm ${r === activeRange ? "v8-btn-primary" : ""}">${r}</a>`)
+    .join(" ");
+  const chartSvg = `<section class="v8-card mb-5"><div class="v8-card-header"><h2 class="v8-card-title">${icon("activity", 15)}UTC Time-Bucketed Traffic (${escapeHtml(activeRange)})</h2><div class="flex gap-2" style="align-items:center;">${rangeLinks}<span class="text-xs text-muted">p50: ${ts?.p50LatencyMs ?? 0}ms · p95: ${ts?.p95LatencyMs ?? summary.p95LatencyMs ?? 0}ms · p99: ${ts?.p99LatencyMs ?? summary.p99LatencyMs ?? 0}ms</span></div></div><div class="v8-card-body"><svg viewBox="0 0 560 76" style="width:100%;height:76px;display:block;"><defs><linearGradient id="v8WaveGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#3b82f6" stop-opacity="0.35"/><stop offset="100%" stop-color="#3b82f6" stop-opacity="0.02"/></linearGradient></defs><polygon points="0,76 ${pts} 560,76" fill="url(#v8WaveGrad)"/><polyline points="${pts}" fill="none" stroke="#3b82f6" stroke-width="2.2" stroke-linejoin="round"/></svg><div class="flex" style="justify-content:space-between;margin-top:6px;"><span class="text-xs text-muted v8-mono">${escapeHtml((ts?.from || "").slice(0, 16).replace("T", " "))} UTC</span><span class="text-xs text-muted">Monotonic SQLite WAL telemetry · ${seriesBuckets.length} UTC buckets</span><span class="text-xs text-muted v8-mono">${escapeHtml((ts?.to || "").slice(0, 16).replace("T", " "))} UTC</span></div></div></section>`;
+
+  const pm = extra?.poolMetrics;
+  const poolCard = pm
+    ? `<section class="v8-card mb-5"><div class="v8-card-header"><h2 class="v8-card-title">${icon("cpu", 15)}Warm Workerd Runtime Pool</h2><span class="v8-badge v8-badge-info">CPU: ${escapeHtml(pm.cpuMetricSupport)}</span></div><div class="v8-card-body"><div class="v8-grid v8-grid-4"><div><div class="text-xs text-muted">Warm Hits</div><div class="v8-mono"><strong>${pm.warmHits}</strong></div></div><div><div class="text-xs text-muted">Cold Starts</div><div class="v8-mono"><strong>${pm.coldStarts}</strong></div></div><div><div class="text-xs text-muted">Pool Size</div><div class="v8-mono"><strong>${pm.poolSize} / ${pm.maxPoolSize}</strong></div></div><div><div class="text-xs text-muted">Active / Crashed</div><div class="v8-mono"><strong>${pm.activeInvocations} / ${pm.crashedReaped}</strong></div></div></div></div></section>`
+    : "";
+
+  const statsHtml = `<div class="v8-grid v8-grid-4 mb-5">
+    <div class="v8-stat"><div class="v8-stat-label"><span>Monotonic Requests</span></div><div class="v8-stat-value">${summary.totalRequests}</div></div>
+    <div class="v8-stat"><div class="v8-stat-label"><span>Errors (4xx / 5xx)</span></div><div class="v8-stat-value">${summary.errors4xx ?? 0} / ${summary.errors5xx ?? summary.errorCount}</div></div>
+    <div class="v8-stat"><div class="v8-stat-label"><span>Avg / P95 Latency</span></div><div class="v8-stat-value">${summary.avgLatencyMs} / ${summary.p95LatencyMs ?? 0} ms</div></div>
+    <div class="v8-stat"><div class="v8-stat-label"><span>P99 Latency</span></div><div class="v8-stat-value">${summary.p99LatencyMs ?? 0} ms</div></div>
+  </div>${chartSvg}${poolCard}`;
   return renderSimpleTablePage({
     title: "Logs & Metrics",
-    desc: "Real request telemetry and Prometheus-compatible metrics (/metrics).",
+    desc: "Real SQLite WAL telemetry, UTC time-bucketed analytics, warm Workerd pool stats, and monotonic Prometheus metrics (/metrics).",
     activeNav: "observability",
     section: "Observability",
     extraTopHtml: statsHtml,
