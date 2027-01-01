@@ -94,6 +94,23 @@ export class DurableWorkflowEngine {
     };
   }
 
+  listRuns(projectId?: string, limit = 100): WorkflowRunRecord[] {
+    const rows = projectId
+      ? this.db.prepare("SELECT * FROM workflow_runs WHERE project_id = ? ORDER BY created_at DESC LIMIT ?").all(projectId, limit) as Array<Record<string, unknown>>
+      : this.db.prepare("SELECT * FROM workflow_runs ORDER BY created_at DESC LIMIT ?").all(limit) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: r.id as string,
+      projectId: r.project_id as string,
+      workflowName: r.workflow_name as string,
+      status: r.status as WorkflowRunRecord["status"],
+      inputJson: r.input_json as string,
+      outputJson: (r.output_json as string) || undefined,
+      error: (r.error as string) || undefined,
+      createdAt: r.created_at as string,
+      updatedAt: r.updated_at as string,
+    }));
+  }
+
   getSteps(runId: string): WorkflowStepRecord[] {
     const rows = this.db.prepare("SELECT * FROM workflow_steps WHERE run_id = ? ORDER BY completed_at ASC").all(runId) as Array<Record<string, unknown>>;
     return rows.map((r) => ({

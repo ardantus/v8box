@@ -113,6 +113,11 @@ export class ScopedCacheStore {
     return purged;
   }
 
+  purgeProject(projectId: string): number {
+    const res = this.db.prepare("DELETE FROM cache_entries WHERE project_id = ?").run(projectId);
+    return Number(res.changes);
+  }
+
   metrics(): { hits: number; misses: number } {
     return { hits: this.hits, misses: this.misses };
   }

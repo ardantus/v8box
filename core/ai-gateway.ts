@@ -196,7 +196,8 @@ export class AiGatewayService {
     id: string;
     name: string;
     provider: string;
-    baseUrl: string;
+    baseUrl?: string;
+    endpoint?: string;
     defaultModel: string;
     enabled?: boolean;
     accountId?: string;
@@ -209,6 +210,8 @@ export class AiGatewayService {
     ];
     for (const lp of legacyProviders) {
       if (this.providers.some((p) => p.id === lp.id)) continue;
+      const resolvedBaseUrl = (lp.baseUrl || lp.endpoint || "").trim();
+      if (!resolvedBaseUrl) continue;
       const kind: AiProviderKind = validKinds.includes(lp.provider as AiProviderKind)
         ? (lp.provider as AiProviderKind)
         : "custom-openai";
@@ -217,7 +220,7 @@ export class AiGatewayService {
         id: lp.id,
         name: lp.name,
         kind,
-        baseUrl: lp.baseUrl,
+        baseUrl: resolvedBaseUrl,
         accountId: lp.accountId,
         enabled: lp.enabled ?? true,
         apiKey: lp.apiKey,

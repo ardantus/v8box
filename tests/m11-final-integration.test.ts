@@ -5,6 +5,9 @@ import os from "node:os";
 import path from "node:path";
 import { NetworkPolicyEngine, validateCidr } from "../core/network-policy.ts";
 import { AiGatewayService } from "../core/ai-gateway.ts";
+import { DurableWorkflowEngine } from "../core/workflows.ts";
+import { ScopedCacheStore } from "../core/cache.ts";
+import { BuildPipeline } from "../core/build-runner.ts";
 
 test("M11: NetworkPolicyEngine validates CIDR, filters events, and reports honest WAF status", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "v8box-m11-net-"));
@@ -59,13 +62,13 @@ test("M11: AiGatewayService migrates legacy providers, supports yetaai/vllm, and
       id: "legacy-1",
       name: "Legacy OpenAI",
       provider: "openai",
-      baseUrl: "https://api.openai.com",
+      endpoint: "https://api.openai.com",
       defaultModel: "gpt-4o-mini",
       enabled: true,
     },
   ]);
   assert.equal(migrated, 1);
-  assert.equal(svc.migrateFromLegacy([{ id: "legacy-1", name: "Legacy OpenAI", provider: "openai", baseUrl: "https://api.openai.com", defaultModel: "gpt-4o-mini" }]), 0);
+  assert.equal(svc.migrateFromLegacy([{ id: "legacy-1", name: "Legacy OpenAI", provider: "openai", endpoint: "https://api.openai.com", defaultModel: "gpt-4o-mini" }]), 0);
   assert.equal(svc.listProviders().length, 1);
   assert.equal(svc.listModels().length, 1);
 
@@ -73,6 +76,38 @@ test("M11: AiGatewayService migrates legacy providers, supports yetaai/vllm, and
   assert.equal(p2.kind, "vllm");
   assert.equal(svc.rotateApiKey(p2.id, "sk-new-secret"), true);
   assert.equal(svc.deleteProvider(p2.id), true);
+
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("M11: Contract validation for DurableWorkflowEngine.listRuns, ScopedCacheStore.purgeProject, and BuildPipeline.registerRepo", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "v8box-m11-contracts-"));
+
+  // DurableWorkflowEngine.listRuns + executeRun
+  const wf = new DurableWorkflowEngine(path.join(dir, "wf.sqlite"));
+  const run = wf.createRun("proj-a", "demo-wf", { hello: "world" });
+  const done = await wf.executeRun(run.id, async (step) => {
+    const a = await step.do("s1", () => 42);
+    return { a };
+  });
+  assert.equal(done.status, "completed");
+  assert.equal(wf.listRuns("proj-a").length, 1);
+  wf.close();
+
+  // ScopedCacheStore object put + metrics + purgeProject
+  const cache = new ScopedCacheStore(path.join(dir, "cache.sqlite"));
+  assert.equal(cache.put({ projectId: "proj-a", key: "/k1", status: 200, headers: { "content-type": "text/plain" }, body: new Uint8Array(Buffer.from("ok")), ttlSeconds: 60, tags: ["t1"] }), true);
+  assert.ok(cache.match("proj-a", "/k1"));
+  assert.equal(cache.metrics().hits, 1);
+  assert.equal(cache.purgeProject("proj-a"), 1);
+  assert.equal(cache.match("proj-a", "/k1"), null);
+  cache.close();
+
+  // BuildPipeline registerRepo with entrypoint + webhookSecret
+  const bp = new BuildPipeline(path.join(dir, "repos.json"), path.join(dir, "jobs.json"));
+  const repo = bp.registerRepo({ projectId: "proj-a", targetType: "worker", targetName: "w1", repoUrl: "https://example.com/repo.git", branch: "main", entrypoint: "index.ts", webhookSecret: "sec" });
+  assert.equal(repo.entrypoint, "index.ts");
+  assert.equal(bp.listRepos("proj-a").length, 1);
 
   fs.rmSync(dir, { recursive: true, force: true });
 });

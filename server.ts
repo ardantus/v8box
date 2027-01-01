@@ -1474,22 +1474,39 @@ app.post("/admin/api/backups/encrypted", adminAuth, async (c) => {
             { label: "functions", dir: "./functions" },
             { label: "storage", dir: "./storage", sqliteSnapshot: true, exclude: ["sessions.json", "api-tokens.json", "ssh", "restore-preview", "backups", "workerd"] },
         ]);
-        const payload = Buffer.from(JSON.stringify(manifest), "utf8");
-        const encrypted = encryptBackupPayload(payload, masterKey);
-        await Deno.writeTextFile(`./storage/backups/${manifest.id}/manifest.enc.json`, JSON.stringify(encrypted, null, 2));
+        const backupDir = `./storage/backups/${manifest.id}`;
+        const files: Record<string, string> = {};
+        for (const entry of manifest.files) {
+            const fullPath = `${backupDir}/data/${entry.path}`;
+            const raw = await Deno.readFile(fullPath);
+            files[entry.path] = Buffer.from(raw).toString("base64");
+        }
+        const archive = Buffer.from(JSON.stringify({ manifest, files }), "utf8");
+        const encrypted = encryptBackupPayload(archive, masterKey);
+        await Deno.writeTextFile(`${backupDir}/backup.enc.json`, JSON.stringify(encrypted, null, 2));
+        // Remove plaintext manifest & data so no unencrypted backup files remain on disk
+        await Deno.remove(`${backupDir}/data`, { recursive: true }).catch(() => {});
+        await Deno.remove(`${backupDir}/manifest.json`).catch(() => {});
         tamperEvidentAudit.append({ actor: String(c.get("actor") || "admin"), action: "backup.encrypted.create", resource: manifest.id, outcome: "success" });
-        return c.json<ApiResponse>({ success: true, data: { manifest, encrypted: true, algorithm: "aes-256-gcm" } }, 201);
+        return c.json<ApiResponse>({ success: true, data: { id: manifest.id, fileCount: manifest.files.length, encrypted: true, algorithm: "aes-256-gcm", fullArchiveEncrypted: true } }, 201);
     } catch (e) { return c.json<ApiResponse>({ success: false, error: String(e) }, 500); }
 });
 app.post("/admin/api/backups/:id/decrypt-verify", adminAuth, async (c) => {
     try {
         const id = c.req.param("id");
         const masterKey = Deno.env.get("V8BOX_BACKUP_KEY") || Deno.env.get("V8BOX_MASTER_KEY") || config.adminPassword;
-        const encRaw = JSON.parse(await Deno.readTextFile(`./storage/backups/${id}/manifest.enc.json`));
+        const encRaw = JSON.parse(await Deno.readTextFile(`./storage/backups/${id}/backup.enc.json`));
         const decrypted = decryptBackupPayload(encRaw, masterKey);
-        const parsed = JSON.parse(decrypted.toString("utf8"));
-        const checksumVerify = backupManager.verifyBackup(id);
-        return c.json<ApiResponse>({ success: checksumVerify.ok && parsed.id === id, data: { id: parsed.id, decrypted: true, checksumVerify } });
+        const parsed = JSON.parse(decrypted.toString("utf8")) as { manifest: { id: string; files: Array<{ path: string; sha256: string }> }; files: Record<string, string> };
+        let verifiedFiles = 0;
+        for (const f of parsed.manifest.files) {
+            const b64 = parsed.files[f.path];
+            if (!b64) throw new Error(`Missing encrypted file: ${f.path}`);
+            const hash = crypto.createHash("sha256").update(Buffer.from(b64, "base64")).digest("hex");
+            if (hash !== f.sha256) throw new Error(`Checksum mismatch for ${f.path}`);
+            verifiedFiles++;
+        }
+        return c.json<ApiResponse>({ success: parsed.manifest.id === id, data: { id: parsed.manifest.id, decrypted: true, verifiedFiles } });
     } catch (e) { return c.json<ApiResponse>({ success: false, error: String(e) }, 400); }
 });
 
@@ -1535,13 +1552,12 @@ app.get("/admin/api/observability/logs/stream", adminAuth, (c) => {
     });
 });
 app.get("/admin/api/cache/stats", adminAuth, (c) => {
-    const projectId = c.req.query("projectId") || "default";
-    return c.json<ApiResponse>({ success: true, data: scopedCacheStore.stats(projectId) });
+    return c.json<ApiResponse>({ success: true, data: scopedCacheStore.metrics() });
 });
 app.post("/admin/api/cache/purge", adminAuth, async (c) => {
     const body = await c.req.json();
     const projectId = String(body.projectId || "default");
-    const removed = body.tag ? scopedCacheStore.purgeByTag(projectId, String(body.tag)) : scopedCacheStore.purgeProject(projectId);
+    const removed = body.tag ? scopedCacheStore.purgeTag(projectId, String(body.tag)) : scopedCacheStore.purgeProject(projectId);
     tamperEvidentAudit.append({ actor: String(c.get("actor") || "admin"), action: "cache.purge", resource: projectId, outcome: "success" });
     return c.json<ApiResponse>({ success: true, data: { removed } });
 });
@@ -1859,23 +1875,29 @@ app.get("/admin/api/workflows/durable/runs", adminAuth, (c) => {
 app.post("/admin/api/workflows/durable/runs", adminAuth, async (c) => {
   try {
     const body = await c.req.json();
-    const run = durableWorkflowEngine.createRun(body.projectId || "default", String(body.workflowName || "default"), body.input);
+    const projectId = String(body.projectId || "default");
+    const run = durableWorkflowEngine.createRun(projectId, String(body.workflowName || "default"), body.input);
     if (Array.isArray(body.steps) && body.steps.length > 0 && body.autoExecute !== false) {
-      const stepDefs = body.steps.map((s: { name?: string; action?: string; key?: string; value?: unknown; delayMs?: number }, idx: number) => ({
-        name: String(s.name || `step-${idx + 1}`),
-        run: async () => {
+      const completed = await durableWorkflowEngine.executeRun(run.id, async (step, input) => {
+        const results: Record<string, unknown> = {};
+        for (let idx = 0; idx < body.steps.length; idx++) {
+          const s = body.steps[idx] as { name?: string; action?: string; key?: string; value?: unknown; delayMs?: number };
+          const stepName = String(s.name || `step-${idx + 1}`);
           if (s.action === "sleep") {
-            await new Promise((r) => setTimeout(r, Math.min(Number(s.delayMs || 50), 5000)));
-            return { sleptMs: Number(s.delayMs || 50) };
+            await step.sleep(stepName, Math.min(Number(s.delayMs || 50), 5000));
+            results[stepName] = { sleptMs: Number(s.delayMs || 50) };
+          } else {
+            results[stepName] = await step.do(stepName, async () => {
+              if (s.action === "kv.put" && s.key) {
+                kvStore.put(projectId, String(s.key), JSON.stringify(s.value ?? true));
+                return { ok: true, key: s.key };
+              }
+              return { step: stepName, action: s.action || "noop", input };
+            });
           }
-          if (s.action === "kv.put" && s.key) {
-            kvStore.put(body.projectId || "default", String(s.key), JSON.stringify(s.value ?? true));
-            return { ok: true, key: s.key };
-          }
-          return { step: s.name || `step-${idx + 1}`, action: s.action || "noop", input: body.input ?? null };
-        },
-      }));
-      const completed = await durableWorkflowEngine.execute(run.id, stepDefs);
+        }
+        return results;
+      });
       tamperEvidentAudit.append({ actor: String(c.get("actor") || "admin"), action: "workflow.durable.execute", resource: run.id, outcome: completed.status === "completed" ? "success" : "denied" });
       return c.json<ApiResponse>({ success: true, data: { run: completed, steps: durableWorkflowEngine.getSteps(run.id) } }, 201);
     }
@@ -1889,17 +1911,20 @@ app.post("/admin/api/workflows/durable/runs/:id/execute", adminAuth, async (c) =
     const id = c.req.param("id");
     const body = await c.req.json().catch(() => ({}));
     const steps = Array.isArray(body.steps) ? body.steps : [{ name: "resume-step", action: "noop" }];
-    const stepDefs = steps.map((s: { name?: string; action?: string; delayMs?: number }, idx: number) => ({
-      name: String(s.name || `step-${idx + 1}`),
-      run: async () => {
+    const result = await durableWorkflowEngine.executeRun(id, async (step) => {
+      const results: Record<string, unknown> = {};
+      for (let idx = 0; idx < steps.length; idx++) {
+        const s = steps[idx] as { name?: string; action?: string; delayMs?: number };
+        const stepName = String(s.name || `step-${idx + 1}`);
         if (s.action === "sleep") {
-          await new Promise((r) => setTimeout(r, Math.min(Number(s.delayMs || 50), 5000)));
-          return { sleptMs: Number(s.delayMs || 50) };
+          await step.sleep(stepName, Math.min(Number(s.delayMs || 50), 5000));
+          results[stepName] = { sleptMs: Number(s.delayMs || 50) };
+        } else {
+          results[stepName] = await step.do(stepName, () => ({ step: stepName, resumedAt: new Date().toISOString() }));
         }
-        return { step: s.name || `step-${idx + 1}`, resumedAt: new Date().toISOString() };
-      },
-    }));
-    const result = await durableWorkflowEngine.execute(id, stepDefs);
+      }
+      return results;
+    });
     return c.json<ApiResponse>({ success: true, data: { run: result, steps: durableWorkflowEngine.getSteps(id) } });
   } catch (err) {
     return c.json<ApiResponse>({ success: false, error: err instanceof Error ? err.message : String(err) }, 400);
@@ -3070,13 +3095,12 @@ app.post("/webhook/git", async (c) => {
         if (!webhookSecret) return c.json<ApiResponse>({ success: false, error: "Git webhook disabled until GIT_WEBHOOK_SECRET is configured" }, 503);
         const sig = c.req.header("x-hub-signature-256") || c.req.header("x-gitlab-token") || "";
         const deliveryId = c.req.header("x-github-delivery") || c.req.header("x-gitea-delivery") || c.req.header("x-request-id") || undefined;
-        if (!verifyGitWebhookSignature(rawBody, sig, webhookSecret)) {
-            auditLogger.record({ actor: "webhook", action: "git.webhook", resource: "/webhook/git", status: "denied", detail: "Invalid HMAC signature" });
-            tamperEvidentAudit.append({ actor: "webhook", action: "git.webhook", resource: "/webhook/git", outcome: "denied", detail: "Invalid HMAC signature" });
-            return c.json<ApiResponse>({ success: false, error: "Invalid webhook signature" }, 401);
-        }
-        if (deliveryId && !buildPipeline.recordWebhookDelivery(deliveryId)) {
-            return c.json<ApiResponse>({ success: false, error: "Duplicate webhook delivery ignored" }, 409);
+        const verified = buildPipeline.verifyWebhook(rawBody, sig, webhookSecret, deliveryId);
+        if (!verified.ok) {
+            const isReplay = (verified.error || "").includes("Duplicate");
+            auditLogger.record({ actor: "webhook", action: "git.webhook", resource: "/webhook/git", status: "denied", detail: verified.error });
+            tamperEvidentAudit.append({ actor: "webhook", action: "git.webhook", resource: "/webhook/git", outcome: "denied", detail: verified.error });
+            return c.json<ApiResponse>({ success: false, error: verified.error || "Invalid webhook signature" }, isReplay ? 409 : 401);
         }
         const payload = JSON.parse(rawBody || "{}");
         const repoUrl = String(payload.repository?.clone_url || payload.repository?.http_url || payload.repository?.url || "").trim();
@@ -3092,22 +3116,9 @@ app.post("/webhook/git", async (c) => {
         }
         const results = [];
         for (const repo of matching) {
-            const job = await buildPipeline.runBuild(repo.id);
-            let deploymentId: string | undefined;
-            if (job.status === "succeeded" && job.artifactPath) {
-                const content = await Deno.readFile(job.artifactPath);
-                const dep = deploymentStore.create({
-                    projectId: repo.projectId,
-                    targetType: repo.targetType,
-                    targetName: repo.targetName,
-                    environment: "preview",
-                    actor: "git-webhook",
-                    content,
-                });
-                deploymentId = dep.id;
-            }
-            tamperEvidentAudit.append({ actor: "git-webhook", action: "git.build", resource: `${repo.projectId}:${repo.targetName}`, outcome: job.status === "succeeded" ? "success" : "denied", detail: job.id });
-            results.push({ repoId: repo.id, jobId: job.id, status: job.status, deploymentId });
+            const { job, deployment } = await buildPipeline.runBuild(repo, deploymentStore, { deliveryId, actor: "git-webhook" });
+            tamperEvidentAudit.append({ actor: "git-webhook", action: "git.build", resource: `${repo.projectId}:${repo.targetName}`, outcome: job.status === "ready" ? "success" : "denied", detail: job.id });
+            results.push({ repoId: repo.id, jobId: job.id, status: job.status, deploymentId: deployment?.id });
         }
         return c.json<ApiResponse>({ success: true, data: { builds: results } });
     } catch (error) {
@@ -3117,7 +3128,7 @@ app.post("/webhook/git", async (c) => {
 
 // M04: Per-project Git Repository & Isolated Build Pipeline Admin API
 app.get("/admin/api/git/repos", adminAuth, (c) => {
-    return c.json<ApiResponse>({ success: true, data: { repos: buildPipeline.listRepos() } });
+    return c.json<ApiResponse>({ success: true, data: { repos: buildPipeline.listRepos(c.req.query("projectId") || undefined) } });
 });
 app.post("/admin/api/git/repos", adminAuth, async (c) => {
     try {
@@ -3128,9 +3139,8 @@ app.post("/admin/api/git/repos", adminAuth, async (c) => {
             targetName: String(body.targetName || ""),
             repoUrl: String(body.repoUrl || ""),
             branch: String(body.branch || "main"),
-            installCommand: body.installCommand ? String(body.installCommand) : undefined,
-            buildCommand: body.buildCommand ? String(body.buildCommand) : undefined,
-            outputPath: String(body.outputPath || "index.ts"),
+            entrypoint: String(body.entrypoint || body.outputPath || "index.ts"),
+            webhookSecret: String(body.webhookSecret || Deno.env.get("GIT_WEBHOOK_SECRET") || crypto.randomUUID()),
         });
         tamperEvidentAudit.append({ actor: String(c.get("actor") || "admin"), action: "git.repo.register", resource: repo.id, outcome: "success" });
         return c.json<ApiResponse>({ success: true, data: { repo } }, 201);
@@ -3139,28 +3149,15 @@ app.post("/admin/api/git/repos", adminAuth, async (c) => {
     }
 });
 app.get("/admin/api/git/builds", adminAuth, (c) => {
-    return c.json<ApiResponse>({ success: true, data: { builds: buildPipeline.listJobs(c.req.query("repoId") || undefined) } });
+    return c.json<ApiResponse>({ success: true, data: { builds: buildPipeline.listJobs(c.req.query("projectId") || undefined) } });
 });
 app.post("/admin/api/git/repos/:id/build", adminAuth, async (c) => {
     try {
         const repoId = c.req.param("id");
         const repo = buildPipeline.listRepos().find((r) => r.id === repoId);
         if (!repo) return c.json<ApiResponse>({ success: false, error: "Repository not found" }, 404);
-        const job = await buildPipeline.runBuild(repoId);
-        let deploymentId: string | undefined;
-        if (job.status === "succeeded" && job.artifactPath) {
-            const content = await Deno.readFile(job.artifactPath);
-            const dep = deploymentStore.create({
-                projectId: repo.projectId,
-                targetType: repo.targetType,
-                targetName: repo.targetName,
-                environment: "preview",
-                actor: String(c.get("actor") || "admin"),
-                content,
-            });
-            deploymentId = dep.id;
-        }
-        return c.json<ApiResponse>({ success: job.status === "succeeded", data: { job, deploymentId } }, job.status === "succeeded" ? 200 : 422);
+        const { job, deployment } = await buildPipeline.runBuild(repo, deploymentStore, { actor: String(c.get("actor") || "admin") });
+        return c.json<ApiResponse>({ success: job.status === "ready", data: { job, deploymentId: deployment?.id } }, job.status === "ready" ? 200 : 422);
     } catch (err) {
         return c.json<ApiResponse>({ success: false, error: err instanceof Error ? err.message : String(err) }, 500);
     }
@@ -3243,24 +3240,33 @@ async function executeWorker(funcName: string, request: Request, event?:unknown,
                   const r = (args[0] || {}) as { url?: string; method?: string; headers?: [string, string][]; body?: string };
                   const targetReq = new Request(r.url || `http://service.internal/${def.target}`, { method: r.method || "GET", headers: r.headers, body: ["GET", "HEAD"].includes((r.method || "GET").toUpperCase()) ? undefined : r.body });
                   const resp = await executeWorker(def.target, targetReq);
-                  const text = await resp.text();
-                  return { status: resp.status, headers: [...resp.headers], body: text };
+                  const buf = Buffer.from(await resp.arrayBuffer());
+                  return { status: resp.status, headers: [...resp.headers], body: buf.toString("base64") };
                 }
                 if (def?.type === "ASSETS" && op === "fetch") {
                   if (!owns(projectStore, binding.projectId, "pages", def.target)) throw new Error("Target assets not in project");
-                  const reqPath = String((args[0] as { path?: string })?.path || "/");
+                  const r = (args[0] || {}) as { url?: string; path?: string };
+                  const reqPath = r.path || (r.url ? new URL(r.url).pathname : "/");
                   const resp = serveStaticPage(`./storage/pages/${def.target}`, reqPath, new Request(`http://assets.internal${reqPath}`), getMimeType);
-                  const text = await resp.text();
-                  return { status: resp.status, headers: [...resp.headers], body: text };
+                  const buf = Buffer.from(await resp.arrayBuffer());
+                  return { status: resp.status, headers: [...resp.headers], body: buf.toString("base64") };
                 }
                 if (def?.type === "CACHE") {
                   if (op === "put") {
-                    const [url, payload] = args as [string, { status: number; headers: Record<string, string>; body: string; ttlSeconds?: number; tags?: string[] }];
-                    return scopedCacheStore.put(binding.projectId, url, { status: payload.status || 200, headers: payload.headers || {}, body: Buffer.from(payload.body || "", "utf8"), ttlSeconds: payload.ttlSeconds, tags: payload.tags });
+                    const [url, payload] = args as [string, { status?: number; headers?: Record<string, string>; body?: string; ttlSeconds?: number; tags?: string[] }];
+                    return scopedCacheStore.put({
+                      projectId: binding.projectId,
+                      key: url,
+                      status: payload.status || 200,
+                      headers: payload.headers || {},
+                      body: new Uint8Array(Buffer.from(payload.body || "", "utf8")),
+                      ttlSeconds: payload.ttlSeconds ?? 60,
+                      tags: payload.tags,
+                    });
                   }
                   if (op === "match") {
                     const hit = scopedCacheStore.match(binding.projectId, String(args[0] || ""));
-                    return hit ? { status: hit.status, headers: hit.headers, body: hit.body.toString("utf8") } : null;
+                    return hit ? { status: hit.status, headers: hit.headers, body: Buffer.from(hit.body).toString("utf8") } : null;
                   }
                   if (op === "delete") return scopedCacheStore.delete(binding.projectId, String(args[0] || ""));
                 }
