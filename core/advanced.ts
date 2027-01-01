@@ -79,6 +79,24 @@ export class WorkflowEngine {
   list(): WorkflowRunRecord[] {
     return Array.from(this.runs.values()).reverse();
   }
+
+  update(id: string, name: string): WorkflowRunRecord | null {
+    const existing = this.runs.get(id);
+    if (!existing) return null;
+    const trimmed = name.trim();
+    if (!trimmed) return null;
+    existing.name = trimmed;
+    existing.updatedAt = new Date().toISOString();
+    this.runs.set(id, existing);
+    this.save();
+    return existing;
+  }
+
+  delete(id: string): boolean {
+    const deleted = this.runs.delete(id);
+    if (deleted) this.save();
+    return deleted;
+  }
 }
 
 // ============================================================================

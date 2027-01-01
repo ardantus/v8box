@@ -379,7 +379,11 @@ export function renderUsersPage(users: SafeUserRecord[], hostname?: string): str
 
 export function renderWorkflowsPage(runs: WorkflowRunRecord[], hostname?: string): string {
   const formHtml = `<section class="v8-card mb-5"><div class="v8-card-header"><h2 class="v8-card-title">${icon("play", 15)}Trigger Workflow</h2></div><div class="v8-card-body"><div class="flex gap-2"><input id="wfName" class="v8-input" placeholder="my-workflow"><button type="button" onclick="runWf()" class="v8-btn v8-btn-primary">Run Workflow</button></div></div></section>`;
-  const scripts = `<script>async function runWf(){const name=document.getElementById('wfName').value.trim()||'sample-workflow';const r=await fetch('/admin/api/workflows',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name})});const d=await r.json();if(d.success)location.reload();else alert(d.error);}</script>`;
+  const scripts = `<script>
+    async function runWf(){const name=document.getElementById('wfName').value.trim()||'sample-workflow';const r=await fetch('/admin/api/workflows',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name})});const d=await r.json();if(d.success)location.reload();else alert(d.error);}
+    async function editWf(id,currentName){const name=prompt('New workflow name:',currentName);if(!name||!name.trim())return;const r=await fetch('/admin/api/workflows/'+encodeURIComponent(id),{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:name.trim()})});const d=await r.json();if(d.success)location.reload();else alert(d.error);}
+    async function delWf(id){if(!confirm('Delete this workflow run?'))return;const r=await fetch('/admin/api/workflows/'+encodeURIComponent(id),{method:'DELETE'});const d=await r.json();if(d.success)location.reload();else alert(d.error);}
+  </script>`;
   return renderSimpleTablePage({
     title: "Workflows",
     desc: "Durable multi-step execution pipelines with persisted step outputs.",
@@ -387,8 +391,8 @@ export function renderWorkflowsPage(runs: WorkflowRunRecord[], hostname?: string
     section: "Compute",
     extraTopHtml: formHtml,
     scripts,
-    columns: ["Workflow", "Steps", "Status", "Updated"],
-    rowsHtml: runs.map((r) => `<tr><td class="v8-mono"><strong>${escapeHtml(r.name)}</strong></td><td>${r.steps.length} steps</td><td><span class="v8-badge ${r.status === "completed" ? "v8-badge-success" : "v8-badge-info"}">${escapeHtml(r.status)}</span></td><td class="text-xs text-muted">${escapeHtml(r.updatedAt.slice(0, 19).replace("T", " "))}</td></tr>`).join(""),
+    columns: ["Workflow", "Steps", "Status", "Updated", "Actions"],
+    rowsHtml: runs.map((r) => `<tr><td class="v8-mono"><strong>${escapeHtml(r.name)}</strong></td><td>${r.steps.length} steps</td><td><span class="v8-badge ${r.status === "completed" ? "v8-badge-success" : "v8-badge-info"}">${escapeHtml(r.status)}</span></td><td class="text-xs text-muted">${escapeHtml(r.updatedAt.slice(0, 19).replace("T", " "))}</td><td class="flex gap-2"><button type="button" onclick='editWf(${escapeHtml(JSON.stringify(r.id))},${escapeHtml(JSON.stringify(r.name))})' class="v8-btn v8-btn-sm">Edit</button><button type="button" onclick='delWf(${escapeHtml(JSON.stringify(r.id))})' class="v8-btn v8-btn-danger v8-btn-sm">Delete</button></td></tr>`).join(""),
     emptyTitle: "No workflow runs recorded yet",
     hostname,
   });

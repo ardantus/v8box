@@ -995,6 +995,19 @@ app.post("/admin/api/workflows", adminAuth, async (c) => {
     ]);
     return c.json<ApiResponse>({ success: true, data: { run } }, 201);
 });
+app.put("/admin/api/workflows/:id", adminAuth, async (c) => {
+    const p = await parseRequestPayload(c);
+    const name = String(p.name || "").trim();
+    if (!name) return c.json<ApiResponse>({ success: false, error: "Workflow name is required" }, 400);
+    const updated = workflowEngine.update(c.req.param("id"), name);
+    if (!updated) return c.json<ApiResponse>({ success: false, error: "Workflow run not found" }, 404);
+    return c.json<ApiResponse>({ success: true, data: { run: updated } });
+});
+app.delete("/admin/api/workflows/:id", adminAuth, (c) => {
+    const deleted = workflowEngine.delete(c.req.param("id"));
+    if (!deleted) return c.json<ApiResponse>({ success: false, error: "Workflow run not found" }, 404);
+    return c.json<ApiResponse>({ success: true });
+});
 
 app.post("/admin/api/containers", adminAuth, async (c) => {
     const p = await parseRequestPayload(c);
