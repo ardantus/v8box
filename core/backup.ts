@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { decryptBackupPayload } from "./audit-chain.ts";
 import { DatabaseSync } from "node:sqlite";
 
 export interface BackupManifest {
@@ -82,14 +83,33 @@ export class BackupManager {
     return list.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }
 
-  verifyBackup(backupId: string): { ok: boolean; checked: number; mismatches: string[] } {
+  verifyBackup(backupId: string, encryptionKey?: string): { ok: boolean; checked: number; mismatches: string[] } {
     if (!/^v8box-backup-[a-zA-Z0-9-]+$/.test(backupId)) return { ok:false,checked:0,mismatches:["Invalid backup ID"] };
     const root = path.join(this.backupsDir, backupId);
     const mp = path.join(root, "manifest.json");
     if (!fs.existsSync(mp)) return { ok: false, checked: 0, mismatches: ["manifest.json missing"] };
 
-    const manifest = JSON.parse(fs.readFileSync(mp, "utf8")) as BackupManifest;
+    const manifest = JSON.parse(fs.readFileSync(mp, "utf8")) as BackupManifest & { encrypted?: boolean; archiveFile?: string };
     const mismatches: string[] = [];
+
+    if (manifest.encrypted) {
+      const encPath = path.join(root, manifest.archiveFile || "backup.enc");
+      if (!fs.existsSync(encPath)) return { ok: false, checked: 0, mismatches: ["encrypted archive missing"] };
+      if (!encryptionKey) return { ok: false, checked: 0, mismatches: ["encryption key required to verify encrypted backup"] };
+      try {
+        const decrypted = decryptBackupPayload(fs.readFileSync(encPath), encryptionKey);
+        const parsed = JSON.parse(Buffer.from(decrypted).toString("utf8")) as { manifest: BackupManifest; files: Record<string, string> };
+        for (const f of parsed.manifest.files) {
+          const b64 = parsed.files[f.relPath];
+          if (b64 === undefined) { mismatches.push(`missing: ${f.relPath}`); continue; }
+          const actual = crypto.createHash("sha256").update(Buffer.from(b64, "base64")).digest("hex");
+          if (actual !== f.sha256) mismatches.push(`checksum mismatch: ${f.relPath}`);
+        }
+        return { ok: mismatches.length === 0, checked: parsed.manifest.files.length, mismatches };
+      } catch (e) {
+        return { ok: false, checked: 0, mismatches: [`decrypt failed: ${e instanceof Error ? e.message : String(e)}`] };
+      }
+    }
 
     for (const f of manifest.files) {
       const base = path.resolve(root,"data");
@@ -105,16 +125,32 @@ export class BackupManager {
     return { ok: mismatches.length === 0, checked: manifest.files.length, mismatches };
   }
 
-  restoreBackup(backupId: string, targetRoot: string): { restoredFiles: number } {
+  restoreBackup(backupId: string, targetRoot: string, encryptionKey?: string): { restoredFiles: number } {
     if (fs.existsSync(targetRoot) && fs.readdirSync(targetRoot).length) throw new Error("Restore target must be an empty isolated directory");
-    const check = this.verifyBackup(backupId);
+    const check = this.verifyBackup(backupId, encryptionKey);
     if (!check.ok) throw new Error(`Backup verification failed: ${check.mismatches.join(", ")}`);
 
     const root = path.join(this.backupsDir, backupId);
-    const manifest = JSON.parse(fs.readFileSync(path.join(root, "manifest.json"), "utf8")) as BackupManifest;
+    const manifest = JSON.parse(fs.readFileSync(path.join(root, "manifest.json"), "utf8")) as BackupManifest & { encrypted?: boolean; archiveFile?: string };
+    const resolvedTarget = path.resolve(targetRoot);
+
+    if (manifest.encrypted) {
+      const encPath = path.join(root, manifest.archiveFile || "backup.enc");
+      const decrypted = decryptBackupPayload(fs.readFileSync(encPath), encryptionKey!);
+      const parsed = JSON.parse(Buffer.from(decrypted).toString("utf8")) as { manifest: BackupManifest; files: Record<string, string> };
+      for (const f of parsed.manifest.files) {
+        const dst = path.resolve(resolvedTarget, f.relPath);
+        if (!dst.startsWith(resolvedTarget + path.sep)) throw new Error(`Invalid restore path: ${f.relPath}`);
+        fs.mkdirSync(path.dirname(dst), { recursive: true });
+        fs.writeFileSync(dst, Buffer.from(parsed.files[f.relPath], "base64"));
+      }
+      return { restoredFiles: parsed.manifest.files.length };
+    }
+
     for (const f of manifest.files) {
       const src = path.join(root, "data", f.relPath);
-      const dst = path.join(targetRoot, f.relPath);
+      const dst = path.resolve(resolvedTarget, f.relPath);
+      if (!dst.startsWith(resolvedTarget + path.sep)) throw new Error(`Invalid restore path: ${f.relPath}`);
       fs.mkdirSync(path.dirname(dst), { recursive: true });
       fs.copyFileSync(src, dst);
     }

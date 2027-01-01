@@ -115,17 +115,17 @@ test("M11: Contract validation for DurableWorkflowEngine.listRuns, ScopedCacheSt
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-test("M11: Full encrypted backup archive uses entry.relPath, binary Uint8Array, removes plaintext data, and verifies SHA-256", () => {
+test("M11: Full encrypted backup archive uses entry.relPath, binary Uint8Array, handles empty files, and verifies/restores via BackupManager", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "v8box-m11-enc-backup-"));
   const srcDir = path.join(dir, "functions");
   fs.mkdirSync(srcDir, { recursive: true });
   fs.writeFileSync(path.join(srcDir, "hello.ts"), "export default { fetch: () => new Response('hi') };", "utf8");
+  fs.writeFileSync(path.join(srcDir, "empty.txt"), "", "utf8");
 
   const backupsDir = path.join(dir, "backups");
   const bm = new BackupManager(backupsDir);
   const manifest = bm.createBackup([{ label: "functions", dir: srcDir }]);
-  assert.equal(manifest.files.length, 1);
-  assert.ok(manifest.files[0].relPath.endsWith("hello.ts"));
+  assert.equal(manifest.files.length, 2);
 
   const backupDir = path.join(backupsDir, manifest.id);
   const files: Record<string, string> = {};
@@ -143,13 +143,18 @@ test("M11: Full encrypted backup archive uses entry.relPath, binary Uint8Array, 
   assert.equal(fs.existsSync(path.join(backupDir, "data")), false);
   assert.equal(bm.listBackups().length, 1);
 
-  // Decrypt & verify SHA-256
-  const decrypted = decryptBackupPayload(fs.readFileSync(path.join(backupDir, "backup.enc")), key);
-  const parsed = JSON.parse(Buffer.from(decrypted).toString("utf8")) as { manifest: typeof manifest; files: Record<string, string> };
-  for (const f of parsed.manifest.files) {
-    const hash = crypto.createHash("sha256").update(Buffer.from(parsed.files[f.relPath], "base64")).digest("hex");
-    assert.equal(hash, f.sha256);
-  }
+  // Verify via BackupManager with correct key vs wrong key
+  assert.equal(bm.verifyBackup(manifest.id, "wrong-key-12345678").ok, false);
+  const verified = bm.verifyBackup(manifest.id, key);
+  assert.equal(verified.ok, true);
+  assert.equal(verified.checked, 2);
+
+  // Restore into isolated directory via BackupManager
+  const restoreDir = path.join(dir, "restored");
+  const restored = bm.restoreBackup(manifest.id, restoreDir, key);
+  assert.equal(restored.restoredFiles, 2);
+  assert.equal(fs.readFileSync(path.join(restoreDir, "functions", "hello.ts"), "utf8"), "export default { fetch: () => new Response('hi') };");
+  assert.equal(fs.readFileSync(path.join(restoreDir, "functions", "empty.txt"), "utf8"), "");
 
   fs.rmSync(dir, { recursive: true, force: true });
 });

@@ -1451,13 +1451,15 @@ app.post("/admin/api/backups", adminAuth, (c) => {
     } catch(e) { return c.json({ success: false, error: String(e) }, 500); }
 });
 app.get("/admin/api/backups/:id/verify", adminAuth, (c) => {
-    const result = backupManager.verifyBackup(c.req.param("id"));
+    const masterKey = Deno.env.get("V8BOX_BACKUP_KEY") || Deno.env.get("V8BOX_MASTER_KEY") || config.adminPassword;
+    const result = backupManager.verifyBackup(c.req.param("id"), masterKey);
     return c.json({ success: result.ok, data: result }, result.ok ? 200 : 409);
 });
 app.post("/admin/api/backups/:id/restore-preview", adminAuth, (c) => {
     try {
+        const masterKey = Deno.env.get("V8BOX_BACKUP_KEY") || Deno.env.get("V8BOX_MASTER_KEY") || config.adminPassword;
         const directory = `./storage/restore-preview/${crypto.randomUUID()}`;
-        const result = backupManager.restoreBackup(c.req.param("id"), directory);
+        const result = backupManager.restoreBackup(c.req.param("id"), directory, masterKey);
         return c.json({ success: true, data: { ...result, directory, appliedToLiveData: false } });
     } catch(e) { return c.json({ success:false,error:String(e) }, 400); }
 });
@@ -1484,8 +1486,8 @@ app.post("/admin/api/backups/encrypted", adminAuth, async (c) => {
         const archive = new Uint8Array(Buffer.from(JSON.stringify({ manifest, files }), "utf8"));
         const encrypted = encryptBackupPayload(archive, masterKey);
         await Deno.writeFile(`${backupDir}/backup.enc`, encrypted);
-        // Remove plaintext data/ directory so no unencrypted backup data remains on disk; keep encrypted metadata in manifest.json for listing
-        await Deno.remove(`${backupDir}/data`, { recursive: true }).catch(() => {});
+        // Remove plaintext data/ directory (fail loudly if cleanup fails)
+        await Deno.remove(`${backupDir}/data`, { recursive: true });
         await Deno.writeTextFile(`${backupDir}/manifest.json`, JSON.stringify({ ...manifest, encrypted: true, algorithm: "aes-256-gcm", archiveFile: "backup.enc" }, null, 2));
         tamperEvidentAudit.append({ actor: String(c.get("actor") || "admin"), action: "backup.encrypted.create", resource: manifest.id, outcome: "success" });
         return c.json<ApiResponse>({ success: true, data: { id: manifest.id, fileCount: manifest.files.length, encrypted: true, algorithm: "aes-256-gcm", fullArchiveEncrypted: true } }, 201);
@@ -1495,18 +1497,8 @@ app.post("/admin/api/backups/:id/decrypt-verify", adminAuth, async (c) => {
     try {
         const id = c.req.param("id");
         const masterKey = Deno.env.get("V8BOX_BACKUP_KEY") || Deno.env.get("V8BOX_MASTER_KEY") || config.adminPassword;
-        const encBytes = await Deno.readFile(`./storage/backups/${id}/backup.enc`);
-        const decrypted = decryptBackupPayload(encBytes, masterKey);
-        const parsed = JSON.parse(Buffer.from(decrypted).toString("utf8")) as { manifest: { id: string; files: Array<{ relPath: string; sha256: string }> }; files: Record<string, string> };
-        let verifiedFiles = 0;
-        for (const f of parsed.manifest.files) {
-            const b64 = parsed.files[f.relPath];
-            if (!b64) throw new Error(`Missing encrypted file: ${f.relPath}`);
-            const hash = crypto.createHash("sha256").update(Buffer.from(b64, "base64")).digest("hex");
-            if (hash !== f.sha256) throw new Error(`Checksum mismatch for ${f.relPath}`);
-            verifiedFiles++;
-        }
-        return c.json<ApiResponse>({ success: parsed.manifest.id === id, data: { id: parsed.manifest.id, decrypted: true, verifiedFiles } });
+        const result = backupManager.verifyBackup(id, masterKey);
+        return c.json<ApiResponse>({ success: result.ok, data: { id, decrypted: result.ok, verifiedFiles: result.checked, mismatches: result.mismatches } }, result.ok ? 200 : 400);
     } catch (e) { return c.json<ApiResponse>({ success: false, error: String(e) }, 400); }
 });
 
