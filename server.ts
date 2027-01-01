@@ -989,10 +989,53 @@ app.get("/admin/api/cloudflare/inventory/:resource", adminAuth, async (c) => {
 // M18 Interactive APIs
 app.post("/admin/api/workflows", adminAuth, async (c) => {
     const p = await parseRequestPayload(c);
-    const run = await workflowEngine.execute(String(p.name || "workflow"), [
-        { name: "init", run: () => ({ ok: true }) },
-        { name: "complete", run: () => ({ timestamp: new Date().toISOString() }) },
-    ]);
+    const name = String(p.name || "workflow").trim() || "workflow";
+    const action = String(p.action || "demo").trim();
+    const target = String(p.target || "").trim();
+    const payload = String(p.payload || "").trim();
+
+    let steps: Array<{ name: string; run: (prev: unknown) => Promise<unknown> | unknown }>;
+
+    if (action === "kv") {
+        const [nsRaw, keyRaw] = target.includes(":") ? target.split(":", 2) : ["workflows", target || name];
+        const ns = nsRaw.trim() || "workflows";
+        const key = keyRaw.trim() || name;
+        const val = payload || JSON.stringify({ workflow: name, ranAt: new Date().toISOString() });
+        steps = [
+            { name: "prepare-kv", run: () => ({ namespace: ns, key }) },
+            { name: "kv-put", run: () => { kvStore.put(ns, key, val); return { written: true, bytes: val.length }; } },
+            { name: "kv-verify", run: () => ({ verifiedValue: kvStore.get(ns, key) }) },
+        ];
+    } else if (action === "queue") {
+        const queueName = target || "default";
+        const body = payload || JSON.stringify({ workflow: name, ranAt: new Date().toISOString() });
+        steps = [
+            { name: "prepare-queue", run: () => ({ queue: queueName }) },
+            { name: "queue-enqueue", run: () => { const msg = queueStore.enqueue(queueName, body); return { messageId: msg.id, status: msg.status }; } },
+        ];
+    } else if (action === "worker") {
+        const workerFile = target.endsWith(".ts") ? target : `${target || "hello"}.ts`;
+        const workerSlug = workerFile.replace(/\.ts$/, "");
+        steps = [
+            { name: "check-worker", run: () => {
+                const exists = fs.existsSync(path.join(FUNCTIONS_DIR, workerFile));
+                if (!exists) throw new Error(`Worker not found: ${workerFile}`);
+                return { workerFile, exists: true };
+            }},
+            { name: "invoke-worker", run: async () => {
+                const res = await fetch(`http://127.0.0.1:${PORT}/fn/${encodeURIComponent(workerSlug)}`);
+                const text = await res.text();
+                return { status: res.status, body: text.slice(0, 500) };
+            }},
+        ];
+    } else {
+        steps = [
+            { name: "init", run: () => ({ ok: true }) },
+            { name: "complete", run: () => ({ timestamp: new Date().toISOString() }) },
+        ];
+    }
+
+    const run = await workflowEngine.execute(name, steps, { action, target });
     return c.json<ApiResponse>({ success: true, data: { run } }, 201);
 });
 app.put("/admin/api/workflows/:id", adminAuth, async (c) => {

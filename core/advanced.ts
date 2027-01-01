@@ -10,6 +10,8 @@ import path from "node:path";
 export interface WorkflowRunRecord {
   id: string;
   name: string;
+  action?: string;
+  target?: string;
   status: "queued" | "running" | "completed" | "failed";
   steps: Array<{ name: string; status: "pending" | "done" | "failed"; output?: unknown; error?: string }>;
   createdAt: string;
@@ -41,11 +43,14 @@ export class WorkflowEngine {
   async execute(
     name: string,
     steps: Array<{ name: string; run: (prev: unknown) => Promise<unknown> | unknown }>,
+    meta?: { action?: string; target?: string },
   ): Promise<WorkflowRunRecord> {
     const now = new Date().toISOString();
     const record: WorkflowRunRecord = {
       id: crypto.randomUUID(),
       name,
+      action: meta?.action,
+      target: meta?.target,
       status: "running",
       steps: steps.map((s) => ({ name: s.name, status: "pending" })),
       createdAt: now,
