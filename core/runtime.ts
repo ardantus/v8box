@@ -58,7 +58,7 @@ export function generateWorkerdCapnp(cfg: WorkerRuntimeConfig, listenPort = 8787
 const config :Workerd.Config = (
   services = [
     (name = "${safeName}", worker = .workerService),
-    (name = "outbound", network = (allow = ${cfg.allowEgress ? '["public"]' : '[]'})),
+    (name = "outbound", network = (allow = ${cfg.allowEgress ? '["public"], tlsOptions = (trustBrowserCas = true)' : '[]'})),
     ${bridgeService}
   ],
   sockets = [(name = "http", address = "127.0.0.1:${listenPort}", http = (), service = "${safeName}")],
