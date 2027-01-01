@@ -517,4 +517,40 @@ export class BrowserJobRegistry {
     }
     return false;
   }
+
+  async run(id: string): Promise<BrowserJobRecord | null> {
+    const job = this.jobs.find((j) => j.id === id);
+    if (!job) return null;
+    try {
+      const parsed = new URL(job.url);
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+        throw new Error("Only http/https URLs are supported");
+      }
+      const res = await fetch(job.url, { signal: AbortSignal.timeout(10000) });
+      const html = await res.text();
+      const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+      const title = titleMatch ? titleMatch[1].replace(/\s+/g, " ").trim() : "";
+      const textSnippet = html
+        .replace(/<script[\s\S]*?<\/script>/gi, " ")
+        .replace(/<style[\s\S]*?<\/style>/gi, " ")
+        .replace(/<[^>]+>/g, " ")
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 400);
+      job.status = "completed";
+      job.result = JSON.stringify({
+        action: job.action,
+        httpStatus: res.status,
+        title,
+        bytes: html.length,
+        snippet: textSnippet,
+        ranAt: new Date().toISOString(),
+      }, null, 2);
+    } catch (err) {
+      job.status = "failed";
+      job.result = JSON.stringify({ error: String(err), ranAt: new Date().toISOString() }, null, 2);
+    }
+    this.save();
+    return job;
+  }
 }

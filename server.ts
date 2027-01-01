@@ -1192,6 +1192,15 @@ app.post("/admin/api/vector", adminAuth, async (c) => {
     return c.json<ApiResponse>({ success: true }, 201);
 });
 
+app.post("/admin/api/vector/query", adminAuth, async (c) => {
+    const p = await parseRequestPayload(c);
+    if (!Array.isArray(p.values)) return c.json<ApiResponse>({ success: false, error: "values must be number[]" }, 400);
+    const ns = String(p.namespace || "default");
+    const topK = Math.max(1, Math.min(50, Number(p.topK || 5)));
+    const matches = vectorStore.query(ns, p.values.map(Number), topK);
+    return c.json<ApiResponse>({ success: true, data: { namespace: ns, matches } });
+});
+
 app.delete("/admin/api/vector/:ns", adminAuth, (c) => {
     const ok = vectorStore.deleteNamespace(c.req.param("ns"));
     if (!ok) return c.json<ApiResponse>({ success: false, error: "Namespace not found" }, 404);
@@ -1251,6 +1260,12 @@ app.post("/admin/api/browser", adminAuth, async (c) => {
     const p = await parseRequestPayload(c);
     const rec = browserJobRegistry.enqueue(String(p.url || ""), (String(p.action || "screenshot") as "screenshot" | "pdf" | "scrape"));
     return c.json<ApiResponse>({ success: true, data: { job: rec } }, 201);
+});
+
+app.post("/admin/api/browser/:id/run", adminAuth, async (c) => {
+    const job = await browserJobRegistry.run(c.req.param("id"));
+    if (!job) return c.json<ApiResponse>({ success: false, error: "Job not found" }, 404);
+    return c.json<ApiResponse>({ success: true, data: { job } });
 });
 
 app.delete("/admin/api/browser/:id", adminAuth, (c) => {
@@ -1384,6 +1399,22 @@ app.post("/admin/api/durable-objects", adminAuth, async (c) => {
         const p = await parseRequestPayload(c);
         await doStore.runSerialized(String(p.namespace || ""), String(p.objectId || ""), () => doStore.put(String(p.namespace || ""), String(p.objectId || ""), String(p.key || ""), String(p.value ?? "")));
         return c.json<ApiResponse>({ success: true }, 201);
+    } catch (e) { return c.json<ApiResponse>({ success: false, error: String(e) }, 400); }
+});
+app.post("/admin/api/durable-objects/increment", adminAuth, async (c) => {
+    try {
+        const p = await parseRequestPayload(c);
+        const ns = String(p.namespace || "").trim();
+        const oid = String(p.objectId || "").trim();
+        const key = String(p.key || "").trim();
+        const delta = Number(p.delta ?? 1);
+        const next = await doStore.runSerialized(ns, oid, () => {
+            const cur = Number(doStore.get(ns, oid, key) ?? 0);
+            const val = Number.isFinite(cur) ? cur + delta : delta;
+            doStore.put(ns, oid, key, String(val));
+            return val;
+        });
+        return c.json<ApiResponse>({ success: true, data: { namespace: ns, objectId: oid, key, value: String(next) } });
     } catch (e) { return c.json<ApiResponse>({ success: false, error: String(e) }, 400); }
 });
 app.delete("/admin/api/durable-objects/:ns/:oid/:key", adminAuth, (c) => {
