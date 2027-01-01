@@ -74,6 +74,14 @@ import type { BindingDefinition } from "./core/bindings.ts";
 import { WorkerdRuntimeManager } from "./core/runtime.ts";
 import { DurableObjectStore } from "./core/durable_objects.ts";
 import { DurableQueueStore } from "./core/queues.ts";
+import { NetworkPolicyEngine, extractClientIp } from "./core/network-policy.ts";
+import { AiGatewayService } from "./core/ai-gateway.ts";
+import { DurableWorkflowEngine } from "./core/workflows.ts";
+import { ScopedCacheStore } from "./core/cache.ts";
+import { AnalyticsEngineStore } from "./core/analytics.ts";
+import { VectorIndexStore, detectAdvancedCapabilities } from "./core/vector.ts";
+import { TamperEvidentAuditLog } from "./core/audit-chain.ts";
+import { BuildPipeline } from "./core/build-runner.ts";
 import {
     renderProjectsPage,
     renderCronPage,
@@ -521,6 +529,14 @@ let previewActive=0;
 const kvStore = new KVStore();
 const doStore = new DurableObjectStore();
 const queueStore = new DurableQueueStore();
+const networkPolicyEngine = new NetworkPolicyEngine("./storage/network-policy.json");
+const aiGatewayService = new AiGatewayService("./storage/ai-gateway-v2.json", Deno.env.get("V8BOX_MASTER_KEY") || config.adminPassword);
+const durableWorkflowEngine = new DurableWorkflowEngine("./storage/workflows.sqlite");
+const scopedCacheStore = new ScopedCacheStore("./storage/cache.sqlite");
+const analyticsEngineStore = new AnalyticsEngineStore("./storage/analytics.sqlite");
+const vectorIndexStore = new VectorIndexStore("./storage/vectors.sqlite");
+const tamperEvidentAudit = new TamperEvidentAuditLog("./logs/audit-chain.jsonl");
+const buildPipeline = new BuildPipeline("./storage/git-repos.json", "./storage/build-jobs.json");
 kvStore.importLegacy("./storage/kv-store.json");
 doStore.importLegacy("./storage/do-store.json");
 queueStore.importLegacy("./storage/queue-store.json");
@@ -617,6 +633,27 @@ const app = new Hono();
 
 // Apply subdomain router globally
 app.use("*", subdomainRouter);
+
+// M04: Network Policy & Per-Route Rate Limiter on public traffic (never locks out /admin or /ready)
+app.use("*", async (c, next) => {
+  const p = c.req.path;
+  if (p.startsWith("/run/") || p.startsWith("/pages/") || p.startsWith("/v1/")) {
+    const trustedProxies = (Deno.env.get("V8BOX_TRUSTED_PROXIES") || "127.0.0.1/32,::1/128,172.16.0.0/12,10.0.0.0/8").split(",").map((s) => s.trim()).filter(Boolean);
+    const peerIp = c.req.header("x-real-ip") || "127.0.0.1";
+    const clientIp = extractClientIp(peerIp, c.req.raw.headers, trustedProxies);
+    const decision = networkPolicyEngine.evaluate({
+      clientIp,
+      method: c.req.method,
+      path: p,
+      host: c.req.header("host") || "",
+    });
+    if (!decision.allowed) {
+      if (decision.retryAfter) c.header("Retry-After", String(decision.retryAfter));
+      return c.json<ApiResponse>({ success: false, error: decision.reason || "Blocked by network policy" }, (decision.status || 403) as 403 | 429);
+    }
+  }
+  await next();
+});
 // Preview is a separate origin, never the admin origin or a production route.
 // Preview UUID is a capability URL; enable only on the private network.
 app.use("*", async(c,next)=>{
@@ -943,7 +980,7 @@ app.put("/admin/api/workers/:name/runtime", adminAuth, async (c) => {
         if (!owns(projectStore,projectId,"workers",name))
             return c.json({ success: false, error: "Worker is not assigned to this project" }, 403);
         const bindings = Array.isArray(p.bindings) ? p.bindings : [];
-        if (bindings.length>32 || bindings.some((b: any) => !b || typeof b.name!=="string" || b.name==="__V8BOX_BRIDGE" || !["ENV","SECRETS","DB","R2_BUCKET","KV_NAMESPACE","QUEUE","DURABLE_OBJECT"].includes(b.type) || typeof b.target !== "string"))
+        if (bindings.length>32 || bindings.some((b: any) => !b || typeof b.name!=="string" || b.name==="__V8BOX_BRIDGE" || !["ENV","SECRETS","DB","R2_BUCKET","KV_NAMESPACE","QUEUE","DURABLE_OBJECT","AI","SERVICE","ASSETS","ANALYTICS","VECTORIZE"].includes(b.type) || typeof b.target !== "string"))
             return c.json({ success: false, error: "Invalid or unsupported binding" }, 400);
         for(const b of bindings) if(Object.hasOwn(dataKinds,b.type)) {
           checkData(projectId,b);
@@ -1490,6 +1527,129 @@ app.get("/admin/observability", adminAuth, (c) => {
       poolMetrics: workerdManager.getPoolMetrics(),
     },
   ));
+});
+
+// ============================================================================
+// M01-M10 Integrated Control Plane & Data Plane APIs
+// ============================================================================
+app.get("/admin/api/telemetry/timeseries", adminAuth, (c) => {
+  const rawRange = c.req.query("range") || "1h";
+  const range = (["1h", "24h", "7d", "30d"].includes(rawRange) ? rawRange : "1h") as "1h" | "24h" | "7d" | "30d";
+  return c.json<ApiResponse>({ success: true, data: telemetryStore.queryTimeSeries({ range, projectId: c.req.query("projectId") || undefined, workerName: c.req.query("workerName") || undefined }) });
+});
+app.get("/admin/api/runtime/pool", adminAuth, (c) => {
+  return c.json<ApiResponse>({ success: true, data: { metrics: workerdManager.getPoolMetrics(), recentLogs: workerdManager.getRecentLogs(c.req.query("worker") || undefined, undefined, 50) } });
+});
+app.get("/admin/api/capabilities", adminAuth, (c) => {
+  return c.json<ApiResponse>({ success: true, data: detectAdvancedCapabilities() });
+});
+app.get("/admin/api/audit/verify", adminAuth, (c) => {
+  return c.json<ApiResponse>({ success: true, data: tamperEvidentAudit.verify() });
+});
+
+// M04: Network Policy & Rate Limiting API
+app.get("/admin/api/security/rules", adminAuth, (c) => c.json<ApiResponse>({ success: true, data: { rules: networkPolicyEngine.listRules() } }));
+app.post("/admin/api/security/rules", adminAuth, async (c) => {
+  try {
+    const body = await c.req.json();
+    const rule = networkPolicyEngine.addRule({
+      priority: Number(body.priority ?? 100),
+      action: body.action || "deny",
+      cidr: body.cidr,
+      host: body.host,
+      pathPrefix: body.pathPrefix,
+      method: body.method,
+      projectId: body.projectId,
+      reason: String(body.reason || "Operator rule"),
+      expiresAt: body.expiresAt,
+    });
+    tamperEvidentAudit.append({ actor: "admin", action: "security.rule.add", resource: rule.id, outcome: "success" });
+    return c.json<ApiResponse>({ success: true, data: { rule } }, 201);
+  } catch (err) {
+    return c.json<ApiResponse>({ success: false, error: err instanceof Error ? err.message : String(err) }, 400);
+  }
+});
+app.delete("/admin/api/security/rules/:id", adminAuth, (c) => {
+  const ok = networkPolicyEngine.removeRule(c.req.param("id"));
+  tamperEvidentAudit.append({ actor: "admin", action: "security.rule.delete", resource: c.req.param("id"), outcome: ok ? "success" : "denied" });
+  return c.json<ApiResponse>({ success: ok }, ok ? 200 : 404);
+});
+app.post("/admin/api/security/rules/rollback", adminAuth, (c) => {
+  const ok = networkPolicyEngine.rollbackRules();
+  tamperEvidentAudit.append({ actor: "admin", action: "security.rule.rollback", resource: "rules", outcome: ok ? "success" : "denied" });
+  return c.json<ApiResponse>({ success: ok });
+});
+app.post("/admin/api/security/rate-limits", adminAuth, async (c) => {
+  const body = await c.req.json();
+  const rl = networkPolicyEngine.addRateLimit({
+    pathPrefix: String(body.pathPrefix || "/run/"),
+    limit: Number(body.limit || 60),
+    windowMs: Number(body.windowMs || 60_000),
+    projectId: body.projectId,
+  });
+  return c.json<ApiResponse>({ success: true, data: { rateLimit: rl } }, 201);
+});
+app.get("/admin/api/security/events", adminAuth, (c) => c.json<ApiResponse>({ success: true, data: { events: networkPolicyEngine.listEvents(100) } }));
+
+// M02: Canary Deployment Traffic Split API
+app.get("/admin/api/deployments/traffic-split", adminAuth, (c) => {
+  const projectId = c.req.query("projectId") || "default";
+  const targetName = c.req.query("targetName") || "";
+  return c.json<ApiResponse>({ success: true, data: { split: deploymentStore.getTrafficSplit(projectId, targetName) } });
+});
+app.put("/admin/api/deployments/traffic-split", adminAuth, async (c) => {
+  try {
+    const body = await c.req.json();
+    const split = deploymentStore.setTrafficSplit(body.projectId || "default", body.targetName, body.entries || []);
+    tamperEvidentAudit.append({ actor: "admin", action: "deployment.canary.set", resource: `${body.projectId || "default"}:${body.targetName}`, outcome: "success" });
+    return c.json<ApiResponse>({ success: true, data: { split } });
+  } catch (err) {
+    return c.json<ApiResponse>({ success: false, error: err instanceof Error ? err.message : String(err) }, 400);
+  }
+});
+
+// M05: AI Gateway v2 Admin & OpenAI-Compatible Endpoints
+app.get("/admin/api/ai/v2/providers", adminAuth, (c) => c.json<ApiResponse>({ success: true, data: { providers: aiGatewayService.listProviders() } }));
+app.post("/admin/api/ai/v2/providers", adminAuth, async (c) => {
+  try {
+    const body = await c.req.json();
+    const provider = aiGatewayService.upsertProvider(body);
+    return c.json<ApiResponse>({ success: true, data: { provider } }, 201);
+  } catch (err) {
+    return c.json<ApiResponse>({ success: false, error: err instanceof Error ? err.message : String(err) }, 400);
+  }
+});
+app.get("/admin/api/ai/v2/models", adminAuth, (c) => c.json<ApiResponse>({ success: true, data: { models: aiGatewayService.listModels() } }));
+app.post("/admin/api/ai/v2/models", adminAuth, async (c) => {
+  const body = await c.req.json();
+  return c.json<ApiResponse>({ success: true, data: { model: aiGatewayService.upsertModel(body) } }, 201);
+});
+app.get("/admin/api/ai/v2/usage", adminAuth, (c) => c.json<ApiResponse>({ success: true, data: { usage: aiGatewayService.listUsage(c.req.query("projectId") || undefined, 100) } }));
+app.post("/v1/chat/completions", adminAuth, async (c) => {
+  const body = await c.req.json();
+  const res = await aiGatewayService.run(body.projectId || "default", String(body.model || ""), { messages: body.messages, prompt: body.prompt, stream: body.stream }, { capability: "chat" });
+  return c.json(res.ok ? res.data : { error: { message: res.error } }, res.status as 200 | 400 | 403 | 404 | 502 | 503);
+});
+app.post("/v1/embeddings", adminAuth, async (c) => {
+  const body = await c.req.json();
+  const res = await aiGatewayService.run(body.projectId || "default", String(body.model || ""), { input: body.input }, { capability: "embeddings" });
+  return c.json(res.ok ? res.data : { error: { message: res.error } }, res.status as 200 | 400 | 403 | 404 | 502 | 503);
+});
+
+// M07: Durable Checkpointed Workflows API
+app.post("/admin/api/workflows/durable/runs", adminAuth, async (c) => {
+  const body = await c.req.json();
+  const run = durableWorkflowEngine.createRun(body.projectId || "default", String(body.workflowName || "default"), body.input);
+  return c.json<ApiResponse>({ success: true, data: { run } }, 201);
+});
+app.get("/admin/api/workflows/durable/runs/:id", adminAuth, (c) => {
+  const run = durableWorkflowEngine.getRun(c.req.param("id"));
+  if (!run) return c.json<ApiResponse>({ success: false, error: "Workflow run not found" }, 404);
+  return c.json<ApiResponse>({ success: true, data: { run, steps: durableWorkflowEngine.getSteps(run.id) } });
+});
+app.post("/admin/api/workflows/durable/runs/:id/cancel", adminAuth, (c) => {
+  const ok = durableWorkflowEngine.cancel(c.req.param("id"));
+  return c.json<ApiResponse>({ success: ok });
 });
 app.get("/admin/api/deployments", adminAuth, (c) => c.json({success:true,data:deploymentStore.list()}));
 app.get("/admin/deployments", adminAuth, (c) => c.html(renderDeploymentsPage(deploymentStore.list(), c.get("hostname") || "")));
@@ -2714,12 +2874,11 @@ async function executeWorker(funcName: string, request: Request, event?:unknown,
                     const secret = secretStore.decryptForRuntime(binding.projectId, preview?"development":"production", b.target);
                     if (secret === null) throw new Error("Required Worker secret unavailable");
                     resolved[b.name] = { type: "SECRETS", value: secret };
+                } else if (["AI", "ANALYTICS", "VECTORIZE"].includes(b.type)) {
+                    resolved[b.name] = { type: b.type, target: b.target };
                 } else {checkData(binding.projectId,b);resolved[b.name]={type:b.type,target:b.target};}
             }
-            response = await workerdManager.execute({
-                workerId: funcName, name: funcName, entrypointPath: workerPath,
-                compatibilityDate: binding.compatibilityDate, bindings: resolved, allowEgress: !preview && binding.allowEgress, allowWebSocket:!preview&&binding.allowWebSocket,
-            }, preview?.source ?? await Deno.readTextFile(workerPath), request, activeBindings.some(b=>Object.hasOwn(dataKinds,b.type)) ? dataDispatcher(projectStore,binding.projectId,activeBindings,kvStore,queueStore,s3,{
+            const baseDispatch = activeBindings.some(b=>Object.hasOwn(dataKinds,b.type)) ? dataDispatcher(projectStore,binding.projectId,activeBindings,kvStore,queueStore,s3,{
                     store:doStore,event:(event as ActorEvent)?.kind==="actor"||(event as ActorEvent)?.kind==="alarm"?event as ActorEvent:undefined,
                     invoke:async(b,id,r)=>{
                       if(!r||typeof r.url!=="string"||!["GET","HEAD","POST","PUT","PATCH","DELETE","OPTIONS"].includes(r.method)||typeof r.body==="string"&&r.body.length>1048576||!Array.isArray(r.headers)||r.headers.length>64)throw Error("Invalid actor request");
@@ -2734,7 +2893,31 @@ async function executeWorker(funcName: string, request: Request, event?:unknown,
                         return {status:response.status,headers:[...response.headers],body:body.toString("base64")};
                       });
                     }
-                }) : undefined, event);
+                }) : undefined;
+            const needsExtDispatch = activeBindings.some((b) => ["AI", "ANALYTICS", "VECTORIZE"].includes(b.type));
+            const combinedDispatch = (baseDispatch || needsExtDispatch) ? async (bName: string, op: string, args: unknown[]) => {
+                const def = activeBindings.find((x) => x.name === bName);
+                if (def?.type === "AI" && op === "run") {
+                  const res = await aiGatewayService.run(binding.projectId, String(args[0] || def.target), (args[1] || {}) as { messages?: Array<{ role: string; content: string }>; prompt?: string; input?: string | string[] });
+                  if (!res.ok) throw new Error(res.error || "AI inference failed");
+                  return res.data;
+                }
+                if (def?.type === "ANALYTICS" && op === "writeDataPoint") {
+                  analyticsEngineStore.writeDataPoint(binding.projectId, def.target, (args[0] || {}) as { blobs?: string[]; doubles?: number[]; indexes?: string[] });
+                  return true;
+                }
+                if (def?.type === "VECTORIZE") {
+                  if (op === "upsert") return vectorIndexStore.upsert(binding.projectId, def.target, args[0] as Array<{ id: string; values: number[]; namespace?: string; metadata?: Record<string, string | number | boolean> }>);
+                  if (op === "query") return vectorIndexStore.query(binding.projectId, def.target, args[0] as number[], args[1] as { topK?: number; namespace?: string });
+                  if (op === "deleteByIds") return vectorIndexStore.deleteByIds(binding.projectId, def.target, args[0] as string[]);
+                }
+                if (baseDispatch) return baseDispatch(bName, op, args);
+                throw new Error(`Unsupported binding operation: ${bName}.${op}`);
+            } : undefined;
+            response = await workerdManager.execute({
+                workerId: funcName, projectId: binding.projectId, name: funcName, entrypointPath: workerPath,
+                compatibilityDate: binding.compatibilityDate, bindings: resolved, allowEgress: !preview && binding.allowEgress, allowWebSocket:!preview&&binding.allowWebSocket,
+            }, preview?.source ?? await Deno.readTextFile(workerPath), request, combinedDispatch, event);
         } else {
             if(preview||event)throw Error("Isolated Workerd required");
             // Trusted existing Deno functions only. No claim of isolation on the legacy adapter.
