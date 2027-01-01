@@ -37,6 +37,11 @@ function wrap(nativeEnv){
   else if(type==="R2_BUCKET")env[name]={put:async(k,v,opts)=>call(name,"put",k,await encode(v),opts),head:k=>call(name,"head",k),
    get:async(k)=>{const r=await call(name,"get",k);if(!r)return null;const b=Uint8Array.from(atob(r.body),c=>c.charCodeAt(0));const {body,...meta}=r;return {...meta,body:new Response(b).body,arrayBuffer:async()=>b.buffer,text:async()=>new TextDecoder().decode(b),json:async()=>JSON.parse(new TextDecoder().decode(b))};},
    delete:k=>call(name,"delete",k),list:opts=>call(name,"list",opts)};
+  else if(type==="AI")env[name]={run:(model,input,opts)=>call(name,"run",model,input,opts)};
+  else if(type==="SERVICE")env[name]={fetch:async(input,init)=>{const req=new Request(input,init);const body=["GET","HEAD"].includes(req.method)?undefined:await req.text();const r=await call(name,"fetch",{url:req.url,method:req.method,headers:[...req.headers],body});return new Response([204,205,304].includes(r.status)||req.method==="HEAD"?null:Uint8Array.from(atob(r.body),c=>c.charCodeAt(0)),{status:r.status,headers:r.headers});}};
+  else if(type==="ASSETS")env[name]={fetch:async(input,init)=>{const req=new Request(input,init);const r=await call(name,"fetch",{url:req.url,method:req.method,headers:[...req.headers]});return new Response([204,205,304].includes(r.status)||req.method==="HEAD"?null:Uint8Array.from(atob(r.body),c=>c.charCodeAt(0)),{status:r.status,headers:r.headers});}};
+  else if(type==="ANALYTICS")env[name]={writeDataPoint:(point)=>call(name,"writeDataPoint",point)};
+  else if(type==="VECTORIZE")env[name]={upsert:(vectors)=>call(name,"upsert",vectors),query:(vector,opts)=>call(name,"query",vector,opts),deleteByIds:(ids)=>call(name,"deleteByIds",ids)};
  }
  return {env,call};
 }
