@@ -725,7 +725,17 @@ export function renderWorkersAiPage(providers: SafeAiProviderConfig[], hostname?
       <pre id="waiOut" class="v8-mono text-xs mt-3" style="background:var(--bg-code);color:var(--text-code);padding:12px;border-radius:6px;display:none;overflow-x:auto;"></pre>
     </div>
   </section>`;
+  const sampleModel = providers[0]?.defaultModel || "@cf/meta/llama-3.1-8b-instruct";
+  const sampleCode = `export default {\n  async fetch(request: Request, env: any) {\n    const url = new URL(request.url);\n    const prompt = url.searchParams.get("q") || "Halo dari V8Box Workers AI!";\n    const result = await env.AI.run(${JSON.stringify(sampleModel)}, {\n      messages: [{ role: "user", content: prompt }],\n    });\n    return Response.json(result);\n  },\n};`;
+  const snippetHtml = `<section class="v8-card mb-5">
+    <div class="v8-card-header"><h2 class="v8-card-title">${icon("code", 15)}Use Workers AI in a Worker Script (<code>env.AI.run</code>)</h2><div class="flex gap-2"><button type="button" onclick="copyWaiSnippet()" class="v8-btn v8-btn-sm">Copy Snippet</button><a href="/admin/workers" class="v8-btn v8-btn-primary v8-btn-sm">Open Workers Editor</a></div></div>
+    <div class="v8-card-body">
+      <p class="text-xs text-muted mb-3">Workers AI menyediakan katalog model yang dipanggil dari script Worker melalui binding <code>AI</code>. Buat atau edit script di halaman <strong>Workers</strong>, tambahkan binding <code>AI</code>, lalu gunakan contoh berikut:</p>
+      <pre id="waiSnippet" class="v8-mono text-xs" style="background:var(--bg-code);color:var(--text-code);padding:12px;border-radius:6px;overflow-x:auto;">${escapeHtml(sampleCode)}</pre>
+    </div>
+  </section>`;
   const scripts = `<script>
+    function copyWaiSnippet(){const t=document.getElementById('waiSnippet').textContent||'';navigator.clipboard?.writeText(t).then(()=>alert('Snippet copied!')).catch(()=>prompt('Copy snippet:',t));}
     async function addWai(){const provider=document.getElementById('wProv').value,name=document.getElementById('wName').value.trim()||provider,defaultModel=document.getElementById('wMod').value.trim(),apiKey=document.getElementById('wKey').value.trim();const r=await fetch('/admin/api/ai-gateway',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name,provider,defaultModel,apiKey,enabled:true})});const d=await r.json();if(d.success)location.reload();else alert(d.error);}
     async function editWai(id,curModel){const defaultModel=prompt('Edit Model ID:',curModel);if(!defaultModel)return;const apiKey=prompt('New API Key (leave empty to keep existing):','')||'';const r=await fetch('/admin/api/ai-gateway/'+id,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({defaultModel,apiKey:apiKey||undefined})});const d=await r.json();if(d.success)location.reload();else alert(d.error);}
     async function delWai(id){if(!confirm('Delete this Workers AI model?'))return;const r=await fetch('/admin/api/ai-gateway/'+id,{method:'DELETE'});const d=await r.json();if(d.success)location.reload();else alert(d.error);}
@@ -736,7 +746,7 @@ export function renderWorkersAiPage(providers: SafeAiProviderConfig[], hostname?
     desc: "Manage AI models (Add / Edit / Delete) and run live inference via configured providers.",
     activeNav: "workers-ai",
     section: "AI & Automation",
-    extraTopHtml: addHtml + testHtml,
+    extraTopHtml: snippetHtml + addHtml + testHtml,
     scripts,
     columns: ["Model", "Provider", "Type", "API Key", "Actions"],
     rowsHtml: providers.map((p) => `<tr><td class="v8-mono"><strong>${escapeHtml(p.defaultModel)}</strong></td><td>${escapeHtml(p.name)}</td><td><span class="v8-badge v8-badge-info">${escapeHtml(p.provider)}</span></td><td><span class="v8-badge ${p.hasApiKey ? "v8-badge-success" : "v8-badge-neutral"}">${p.hasApiKey ? "Encrypted" : "None"}</span></td><td class="flex gap-2"><button type="button" onclick="editWai('${escapeHtml(p.id)}','${escapeHtml(p.defaultModel)}')" class="v8-btn v8-btn-sm">Edit</button><button type="button" onclick="delWai('${escapeHtml(p.id)}')" class="v8-btn v8-btn-danger v8-btn-sm">Delete</button></td></tr>`).join(""),
